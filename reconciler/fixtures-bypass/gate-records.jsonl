@@ -1,0 +1,5 @@
+{"operation": "merge_pr", "repository": "example-org/example-repo", "branch": "main", "head_sha": "1111111111111111111111111111111111111111", "pr_number": 1, "ts": "2026-01-05T08:25:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/swapped", "head_sha": "4444444444444444444444444444444444444444", "pr_number": null, "ts": "2026-01-05T08:30:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/two-pushes", "head_sha": "6666666666666666666666666666666666666666", "pr_number": null, "ts": "2026-01-05T08:35:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/two-pushes", "head_sha": "7777777777777777777777777777777777777777", "pr_number": null, "ts": "2026-01-05T08:40:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/other", "head_sha": "8888888888888888888888888888888888888888", "pr_number": null, "ts": "2026-01-05T08:45:00Z"}
