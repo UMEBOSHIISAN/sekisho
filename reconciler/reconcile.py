@@ -148,6 +148,8 @@ def load_gate_records(path, repo):
             rec = json.loads(line)
         except json.JSONDecodeError:
             raise ReconcileError(f"{path}:{lineno}: not valid JSON")
+        if not isinstance(rec, dict):
+            raise ReconcileError(f"{path}:{lineno}: record is not a JSON object")
         for field in ("operation", "repository", "branch", "head_sha", "ts"):
             if field not in rec:
                 raise ReconcileError(f"{path}:{lineno}: missing field {field!r}")
@@ -233,7 +235,8 @@ def reconcile(repo, branch_heads, merged_prs, records):
 
 def run_target(repo, records_path, fixture_dir):
     """Reconcile one target; returns (result_dict, mismatch_count)."""
-    if repo.count("/") != 1 or not all(repo.split("/")):
+    if not isinstance(repo, str) or repo.count("/") != 1 \
+            or not all(repo.split("/")):
         raise ReconcileError(f"repo must be an owner/name slug, got: {repo!r}")
     branch_heads, merged_prs = fetch_github_state(repo, fixture_dir)
     records, ignored = load_gate_records(records_path, repo)
@@ -266,14 +269,24 @@ def report(result, stream):
               f"head {r['head_sha'][:12]}… recorded {r['ts']}", file=stream)
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # Exit 2 is the mismatch alarm (see the module docstring and
+        # PROTOCOL.md §10); usage errors are input errors and exit 1
+        # like every other bad-input path.
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(
+    ap = _Parser(
         description="Reconcile gate records against GitHub state (read-only).")
     ap.add_argument("--repo", help="owner/name slug (single-target mode)")
     ap.add_argument("--records", help="gate records JSONL file (single-target mode)")
     ap.add_argument("--config", metavar="JSON",
                     help="multi-target config: a JSON list of "
-                         '{"repo": ..., "records": ...} objects')
+                         '{"repo": ..., "records": ..., '
+                         '"fixture": optional offline dir} objects')
     ap.add_argument("--fixture", metavar="DIR",
                     help="offline mode (single-target): read canned gh "
                          "responses from DIR instead of calling gh")
@@ -295,7 +308,7 @@ def main(argv=None):
                 print(f"error: config target #{i} needs 'repo' and 'records'",
                       file=sys.stderr)
                 return 1
-            targets.append((t["repo"], t["records"], None))
+            targets.append((t["repo"], t["records"], t.get("fixture")))
     elif args.repo and args.records:
         targets.append((args.repo, args.records, args.fixture))
     else:
@@ -308,6 +321,14 @@ def main(argv=None):
             result, mismatches = run_target(repo, records_path, fixture_dir)
         except ReconcileError as e:
             print(f"error: {e}", file=sys.stderr)
+            any_error = True
+            continue
+        except Exception as e:
+            # A target that breaks unexpectedly must not abort the
+            # run: the aggregate exit code (2 if any target found
+            # mismatches, 1 if any errored) spans ALL targets.
+            print(f"error: {repo}: unexpected {type(e).__name__}: {e}",
+                  file=sys.stderr)
             any_error = True
             continue
         print(json.dumps(result, indent=2, ensure_ascii=False))

@@ -43,6 +43,15 @@ ignored and counted in the output. Records are expected to be written
 gated operation runs, so a broken record path shows up as unmatched
 changes rather than silence.
 
+Records are claims, not truth: whoever can write the records file
+can forge a record that "explains" a bypass, so the file belongs on
+the authority side, outside the agent's reach. A record may also
+carry the approval's `request_id` and `action_digest`; when it does,
+the record can be joined back against the approval service's
+evidence log, and a record with no corresponding approval is itself
+worth investigating. (The demo agent's records carry both fields;
+the reconciler's matching itself uses the fields listed above.)
+
 ## What counts as a mismatch
 
 Ground truth is exactly two things: the **current branch heads** and
