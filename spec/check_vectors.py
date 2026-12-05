@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Verify an implementation against the sekisho digest test vectors.
 
-Recomputes the canonical form and SHA-256 digest of every vector in
-digest-vectors.json using the reference implementation in jcs.py and
-fails (exit 1) on any mismatch. Independent implementations should run
-the same vectors through their own canonicalizer instead.
+Recomputes the canonical form and SHA-256 digest of every positive
+vector in digest-vectors.json using the reference implementation in
+jcs.py and fails (exit 1) on any mismatch. The file's
+``negative_vectors`` are actions the digest profile refuses (floats,
+out-of-range integers, lone surrogates, a wrong key set): each must
+raise instead of producing a digest. Independent implementations
+should run the same vectors through their own canonicalizer instead.
+
+This checks conformance to the sekisho digest profile (PROTOCOL.md
+§2), not to RFC 8785 in general.
 
 Usage: python3 check_vectors.py [path-to-digest-vectors.json]
 """
@@ -37,7 +43,18 @@ def main() -> int:
     if len(set(digests)) != len(digests):
         print("MISMATCH: duplicate digests across vectors")
         failures += 1
-    print(f"{len(digests) - failures}/{len(digests)} vectors ok" if failures == 0
+    negatives = data.get("negative_vectors", [])
+    for i, v in enumerate(negatives, 1):
+        try:
+            action_digest(v["action"])
+        except ValueError:
+            print(f"negative vector {i}: ok (refused) — {v['description']}")
+        else:
+            failures += 1
+            print(f"negative vector {i}: MISMATCH — action was accepted "
+                  f"but must be refused: {v['description']}")
+    total = len(digests) + len(negatives)
+    print(f"{total - failures}/{total} vectors ok" if failures == 0
           else f"FAILURES: {failures}")
     return 1 if failures else 0
 

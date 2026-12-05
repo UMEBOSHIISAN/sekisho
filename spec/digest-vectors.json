@@ -18,7 +18,7 @@
       "sha256": "de36a091202ffc10c93c0fa5ffcdf0c6334afc4d0f5b8652f12f033b330a4131"
     },
     {
-      "description": "shell command flagged by a detector pattern key",
+      "description": "shell command carried as a structured action: the digest binds the exact text presented for approval; the command's effect is not freezable (PROTOCOL.md §7)",
       "action": {
         "method": "shell",
         "name": "execute",
@@ -74,6 +74,103 @@
       },
       "canonical": "{\"arguments\":{\"options\":{\"force\":true,\"mode\":null},\"path\":\"/tmp/example-out.txt\",\"tags\":[]},\"method\":\"fs\",\"name\":\"write\"}",
       "sha256": "7346fe6abc718d2d096461a62c5ed24c198ee14a934fe8ec1a532bb8db1871bd"
+    },
+    {
+      "description": "keys sort by UTF-16 code units, not code points: the astral key (U+10000, surrogate pair D800 DC00) precedes the BMP key U+FFFD",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "�": "bmp-key",
+          "𐀀": "astral-key"
+        }
+      },
+      "canonical": "{\"arguments\":{\"𐀀\":\"astral-key\",\"�\":\"bmp-key\"},\"method\":\"fs\",\"name\":\"write\"}",
+      "sha256": "1c4b6168b82c2842f032862b392bd9113bc62d1175a34983c222a41c3efaca1d"
+    },
+    {
+      "description": "integer boundaries: ±(2^53-1) are the largest exactly representable integers and are accepted",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "zero": 0
+        }
+      },
+      "canonical": "{\"arguments\":{\"max\":9007199254740991,\"min\":-9007199254740991,\"zero\":0},\"method\":\"fs\",\"name\":\"write\"}",
+      "sha256": "7dd85b3d451f7647155d7ab2541bb9bb6fb8dbac7f8282edb112e276aad2ca9b"
+    },
+    {
+      "description": "control characters and quotes are escaped exactly as JSON requires",
+      "action": {
+        "method": "message",
+        "name": "send",
+        "arguments": {
+          "text": "a\"b\\c\nd\te\u0001f\u001f"
+        }
+      },
+      "canonical": "{\"arguments\":{\"text\":\"a\\\"b\\\\c\\nd\\te\\u0001f\\u001f\"},\"method\":\"message\",\"name\":\"send\"}",
+      "sha256": "8fa476771982effd44272fff97ed5d05830372f5a5848f99522c7c05043e24e7"
+    }
+  ],
+  "negative_vectors": [
+    {
+      "description": "non-integer number (float) is refused",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "amount": 1.5
+        }
+      }
+    },
+    {
+      "description": "integer 2^53 is outside the exactly representable range and is refused",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "n": 9007199254740992
+        }
+      }
+    },
+    {
+      "description": "integer -(2^53) is outside the exactly representable range and is refused",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "n": -9007199254740992
+        }
+      }
+    },
+    {
+      "description": "a lone surrogate in a string cannot be encoded as UTF-8 and is refused",
+      "action": {
+        "method": "message",
+        "name": "send",
+        "arguments": {
+          "text": "\ud800"
+        }
+      }
+    },
+    {
+      "description": "an action missing the 'arguments' key has no digest",
+      "action": {
+        "method": "git",
+        "name": "push"
+      }
+    },
+    {
+      "description": "an action with a fourth key has no digest",
+      "action": {
+        "method": "git",
+        "name": "push",
+        "arguments": {},
+        "extra": 1
+      }
     }
   ]
 }

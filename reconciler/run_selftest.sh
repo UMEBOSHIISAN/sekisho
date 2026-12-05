@@ -20,6 +20,17 @@
 # Case 5: pagination. A stub `gh` serves 100 branches on page 1 and the
 # recorded branch only on page 2; with 101 matching gate records the
 # run must exit 0, which is only possible if page 2 was consumed.
+#
+# Case 6 (fixtures-bypass/): the branch-head bypass shapes. A direct
+# push with no record at all (feature/direct), a head that moved after
+# its record (feature/swapped: the branch is unmatched AND the stale
+# record is unlanded), and a record carrying the right SHA on the
+# wrong branch (feature/wrong-branch) must each surface as an
+# unmatched branch head. The same fixture pins the known limit for
+# superseded pushes: feature/two-pushes was recorded twice, the
+# branch now sits at the second head, and the first record reads
+# "unlanded" — expected noise, documented in the README. A recorded
+# merge (PR #1) and a closed-unmerged PR (#2) must not be flagged.
 set -u
 cd "$(dirname "$0")"
 REPO="example-org/example-repo"
@@ -137,5 +148,33 @@ assert r["counts"]["branch_heads"] == 101, r["counts"]
 print("ok: case 5 saw all 101 branch heads (page 2 consumed)")
 EOF
 check $? "case 5 pagination"
+
+echo "--- case 6: branch-head bypass shapes (exit 2) ---"
+python3 reconcile.py --repo "$REPO" \
+  --records fixtures-bypass/gate-records.jsonl \
+  --fixture fixtures-bypass >"$TMP/out8.json" 2>"$TMP/err8.txt"
+RC=$?
+cat "$TMP/err8.txt"
+[ "$RC" -eq 2 ]; check $? "exit code 2 for branch-head bypasses (got $RC)"
+OUT="$TMP/out8.json" python3 - <<'EOF'
+import json, os
+r = json.load(open(os.environ["OUT"]))
+c = r["counts"]
+assert c["gate_records"] == 5, c
+assert c["branch_heads"] == 5, c
+assert c["merged_prs"] == 1, c  # closed-unmerged PR #2 ignored
+u = r["unmatched_github_changes"]
+branches = sorted(x["branch"] for x in u if x["kind"] == "branch_head")
+assert branches == ["feature/direct", "feature/swapped",
+                    "feature/wrong-branch"], u
+assert all(x["kind"] == "branch_head" for x in u), u
+l = r["unlanded_gate_records"]
+keys = sorted((x["branch"], x["head_sha"][:4]) for x in l)
+assert keys == [("feature/swapped", "4444"),
+                ("feature/two-pushes", "6666")], l
+print("ok: case 6 classification (3 unmatched branch heads: direct push, "
+      "swapped head, wrong-branch record; 2 unlanded: stale + superseded)")
+EOF
+check $? "case 6 classification"
 
 echo "SELFTEST PASS"

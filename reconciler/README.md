@@ -85,6 +85,15 @@ the **merged PRs** (number, head SHA, merge commit SHA, merge time).
   the head moves.
 - A deleted branch turns its push records "unlanded" in normal
   operation. Unlanded means "needs a look", not "wrongdoing".
+- **Superseded pushes stay "unlanded" too.** A branch that is pushed
+  through the gate twice leaves two records; only the second head is
+  current state, so the first record reports unlanded forever. On a
+  busy branch this is expected noise, not an alarm — but it does
+  mean exit 2 alone does not tell you whether you are looking at a
+  bypass or at bookkeeping. Read the classification, not just the
+  code. (The self-test's `fixtures-bypass/` case pins this behaviour;
+  ancestry-aware reconciliation that could retire superseded records
+  is a known extension, not implemented here.)
 - Merge-commit/head-SHA correspondence depends on the host's
   responses; with squash merges the head SHA may not survive in
   history, and the PR-number + head-SHA record match is the fallback.
