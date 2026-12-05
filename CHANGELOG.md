@@ -28,8 +28,25 @@ There are no tagged releases yet; everything below is on `main`.
   `CONTRIBUTING.md`, issue templates, CI/license badges, and a full
   demo transcript in the README.
 - Service config `allow_persistent_choices` (default `false`).
+- Evidence bridge (`bridge/`): derives gate records from the
+  approval service's evidence log — one record per consumed
+  approval, the frozen action re-verified against the recorded
+  digest, all-or-nothing fail-closed export — with its own test
+  suite and an end-to-end run against the real service. Records no
+  longer have to be written by the agent side (or by a demo playing
+  both roles) for reconciliation to have something to check.
+- Reconciler `--evidence` join: records carrying
+  (`request_id`, `action_digest`) are checked against the evidence
+  log's consumptions; a record claiming an approval that was never
+  spent is reported as a mismatch.
 
 ### Changed
+
+- The approval service's `requested` evidence line now carries the
+  frozen action for action-bound requests (host-bound requests
+  carry none). This is the durable-format change the evidence
+  bridge builds on; the bridge re-verifies the action against the
+  recorded digest before deriving anything from it.
 
 - The http-queue surface no longer truncates approval material to
   fit the queue's fields: oversized material refuses to attach and

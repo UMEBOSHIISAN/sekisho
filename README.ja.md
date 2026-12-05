@@ -417,6 +417,12 @@ python3 reconciler/reconcile.py \
 の環境でもゲートの環境でもない場所で、独自の読み取り専用資格情報を
 使って、スケジュールで実行してください — その独立性こそが要点です。
 
+ゲートが参照承認サービスなら、記録は実行者が書かなくても
+構いません：**証跡ブリッジ**（`bridge/`）がオーソリティ側で動き、
+サービス自身の証跡ログから記録を導出します — 消費された承認
+1 件につき記録 1 件、まず凍結アクションを記録されたダイジェストと
+再検証してからです（`bridge/README.ja.md` を参照）。
+
 ## なぜこれが存在するのか
 
 部品はばらばらには存在します — プロセス内の承認ポーズはコモディティ
@@ -447,6 +453,7 @@ python3 reconciler/reconcile.py \
 | `spec/PROTOCOL.ja.md` | v1 で凍結されたプロトコル：ライフサイクル（フリーズ → 判断 → 消費 → レシート → 独立した検証）、適合ベクトル付きのダイジェスト規則（`digest-vectors.json`、`jcs.py`）、フェイルクローズド規則、復元ルール、そして WIMSE tool-call-proof ドラフトとの対応表。 |
 | `service/` | 参照承認サービス（Python 標準ライブラリ）：保留ストア、差し替え可能な判断サーフェス（同梱のローカルキュー。あなたがすでに運用しているチャット／時計／電話のキューのための汎用 http-queue サーフェス）、分離された聞く側／答える側の資格情報、append モードの証跡ログ。 |
 | `client/` | 硬化された参照クライアント（Python 標準ライブラリ）：アダプターガイドのチェックリストを実行可能なコードにしたもの — エコーと（ステータス、ボディ）のペアリングのチェック、リダイレクトの拒否、応答の上限、資格情報の明示的な失敗 — に加えて、1 回の呼び出しを包むループ全体（フリーズ → 問い合わせ → 消費 → 効果）の `run_gated`。 |
+| `bridge/` | 証跡ブリッジ：承認サービスの証跡ログから、オーソリティ側でゲート記録を導出します — 消費された承認 1 件につき記録 1 件、凍結アクションを記録されたダイジェストと再検証し、エクスポートは all-or-nothing の fail-closed。 |
 | `reconciler/` | 読み取り専用のリコンサイラ：ゲート記録と git ホストの実際の状態、両方向の不一致、終了コード 0/2/1、設定駆動の複数ターゲット実行、ページネーション。中心のケースが**検出されなければならない意図的な迂回**であるセルフテストが付属します。 |
 | `adapters/` | アダプターガイド（薄さの規則）と Hermes アダプターの適合ノート — 参照実装はここでのフォークではなく、上流の NousResearch/hermes-agent PR [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489) として存在します。 |
 | `docs/THREAT-MODEL.ja.md` | ラバースタンプ、承認画面経由のインジェクション、正規化バグ、台帳のロールバック、TOCTOU、永続許可の漏出 — そして設計がそれぞれについて何をし、何をしないか。 |
@@ -536,13 +543,13 @@ appeared」で失敗する。** デモエージェントがサービスに到達
 
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
-python3 -m unittest discover -s service/tests    # 58 tests
+python3 -m unittest discover -s service/tests    # 60 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
 期待される結果：ベクトルのチェックは `14/14 vectors ok`（肯定 8 件、
-否定 6 件）で終わり、単体テストは `OK`（58 件）と報告し、
+否定 6 件）で終わり、単体テストは `OK`（60 件）と報告し、
 セルフテストは `SELFTEST PASS` で終わり、デモは `DEMO PASS` で
 終わります。これらは CI が実行するちょうど 4 つのコマンドです。
 

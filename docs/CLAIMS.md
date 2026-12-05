@@ -108,3 +108,28 @@ and drafts.
 **Scope.** A negative finding, time-stamped: "none found by these
 surveys", not "none exists". The surveys are the maintainer's
 research notes and are not part of this repository.
+
+## Records derived from evidence
+
+**Claim.** Gate records can be produced on the authority side from
+the approval service's own evidence log: the evidence bridge emits
+exactly one record per consumed approval, derived from the frozen
+action the service recorded after re-verifying it against the
+recorded digest — and refuses, writing nothing, on any
+inconsistency in the trail (a tampered action, a duplicate
+consumption, a consumed approval with no frozen action).
+
+**Evidence.** `python3 -m unittest discover -s bridge/tests` and
+`bash bridge/run_e2e.sh` — a real service run whose records come
+only from the bridge reconciles clean, a forged record claiming an
+unspent approval is flagged by the reconciler's `--evidence` join,
+and a planted unrecorded merge is still detected.
+
+**Scope.** The bridge's output is exactly as trustworthy as the
+evidence file's placement outside the agent's reach: the log is
+append-mode, not tamper-evident, so a wholesale rewritten log is
+outside this claim (the bridge catches internal inconsistencies,
+not replacements). Only the git operations with ground truth
+(`push` / `create_pr` / `merge_pr`) are derived; a consumed
+approval for anything else stops the export rather than being
+silently dropped.

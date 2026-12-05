@@ -401,6 +401,13 @@ watch a deliberate bypass get caught. Run the reconciler on a
 schedule, outside both the agent's and the gate's environment, with
 its own read-only credentials — its independence is the point.
 
+If your gate is the reference approval service, the records do not
+have to be written by the executor at all: the **evidence bridge**
+(`bridge/`) runs on the authority side and derives them from the
+service's own evidence log — one record per consumed approval, the
+frozen action re-verified against the recorded digest first (see
+`bridge/README.md`).
+
 ## Why this exists
 
 The pieces exist separately — in-process approval pauses are a
@@ -429,6 +436,7 @@ conducted for this project could find, is the combination:
 | `spec/PROTOCOL.md` | The protocol, frozen at v1: lifecycle (freeze → decision → consume → receipt → independent verification), digest rules with conformance vectors (`digest-vectors.json`, `jcs.py`), fail-closed rules, the restore rule, and the correspondence table with the WIMSE tool-call-proof draft. |
 | `service/` | Reference approval service (Python stdlib): pending store, pluggable decision surfaces (bundled local queue; a generic http-queue surface for the chat/watch/phone queue you already run), separate ask/answer credentials, append-mode evidence log. |
 | `client/` | Hardened reference client (Python stdlib): the adapter guide's checklist as runnable code — echo and (status, body) pairing checks, redirect refusal, response caps, explicit credential failure — plus `run_gated`, the whole freeze → ask → consume → effect loop around one call. |
+| `bridge/` | Evidence bridge: derives gate records from the approval service's evidence log on the authority side — one record per consumed approval, the frozen action re-verified against its recorded digest, all-or-nothing fail-closed export. |
 | `reconciler/` | Read-only reconciler: gate records vs. the git host's actual state, both directions of mismatch, exit codes 0/2/1, config-driven multi-target runs, pagination. Ships with a self-test whose central case is a **deliberate bypass that must be detected**. |
 | `adapters/` | The adapter guide (the thinness rules) and the Hermes adapter conformance notes — the reference implementation lives upstream as NousResearch/hermes-agent PRs [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489), not as a fork here. |
 | `docs/THREAT-MODEL.md` | Rubber-stamping, injection through the approval screen, normalization bugs, ledger rollback, TOCTOU, persistence-grant leaks — and what the design does and does not do about each. |
@@ -517,13 +525,13 @@ category is referenced in positioning only. See `spec/PROTOCOL.md`
 
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
-python3 -m unittest discover -s service/tests    # 58 tests
+python3 -m unittest discover -s service/tests    # 60 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
 Expected: the vector check ends with `14/14 vectors ok` (8 positive,
-6 negative), the unit tests report `OK` (58 tests), the self-test
+6 negative), the unit tests report `OK` (60 tests), the self-test
 ends with `SELFTEST PASS`, and the demo ends with `DEMO PASS`.
 These are exactly the four commands CI runs.
 
