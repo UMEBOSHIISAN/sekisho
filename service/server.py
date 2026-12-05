@@ -57,7 +57,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spec"))
 import jcs as _jcs  # noqa: E402  (the reference action-digest implementation)
 
 KNOWN_CHOICES = {"once", "session", "always", "deny"}
-DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+PERSISTENT_CHOICES = {"session", "always"}
+DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+REQUEST_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 MAX_BODY = 65536
 
 
@@ -82,6 +84,7 @@ class Config:
             raise ConfigError("config must be a JSON object")
         unknown = set(raw) - {"listen", "port", "agent_token_env",
                               "operator_token_env", "allow_unauthenticated",
+                              "allow_persistent_choices",
                               "surface", "evidence_path"}
         if unknown:
             raise ConfigError(f"unknown config keys: {sorted(unknown)}")
@@ -96,6 +99,15 @@ class Config:
         self.allow_unauthenticated = raw.get("allow_unauthenticated", False)
         if not isinstance(self.allow_unauthenticated, bool):
             raise ConfigError("allow_unauthenticated must be a boolean")
+        # Persistent grants (session/always) hand a stored decision to
+        # the client, which can then re-use it without the authority
+        # being asked again (PROTOCOL.md §4, THREAT-MODEL.md §9). They
+        # are refused at intake unless the deployment explicitly opts
+        # in here; the default is off.
+        self.allow_persistent_choices = raw.get(
+            "allow_persistent_choices", False)
+        if not isinstance(self.allow_persistent_choices, bool):
+            raise ConfigError("allow_persistent_choices must be a boolean")
 
         def token_from(env_key):
             # An absent key means "not configured". A key that is
@@ -335,7 +347,10 @@ class ApprovalStore:
                 raise StoreError(409, "request expired")
             if rec.get("consumed"):
                 raise StoreError(409, "already consumed")
-            if choice not in rec["allowed_choices"]:
+            # The keeper can always deny. `allowed_choices` is chosen
+            # by the agent; a request that omits "deny" must not be
+            # able to take refusal off the table.
+            if choice not in rec["allowed_choices"] and choice != "deny":
                 raise StoreError(400, "choice not in allowed_choices")
             decision = {
                 "choice": choice,
@@ -422,7 +437,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _QUEUE_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}), _NoRedirect())
 _MAX_QUEUE_RESPONSE = 65536
-_QUEUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_QUEUE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class HttpQueueSurface:
@@ -483,19 +498,30 @@ class HttpQueueSurface:
         else:
             # Free-form shape (PROTOCOL.md §7): the full text IS the
             # approval material, shown as evidence, never as a binding.
+            # It is agent-authored, and labelled as such (PROTOCOL.md
+            # §8): no decision rule may consume it as fact.
             display = rec.get("display") or {}
-            summary = f"{display.get('description') or display.get('command') or 'approval request'} " \
+            summary = f"[agent-authored] {display.get('description') or display.get('command') or 'approval request'} " \
                       f"digest {rec['action_digest'][:16]}…"
             detail_obj = display
         detail = json.dumps(detail_obj, ensure_ascii=False,
                             indent=2, sort_keys=True)
+        if len(detail) > 2000 or len(summary) > 300:
+            # The queue's field limits are part of its API, but the
+            # approval material is not negotiable: a keeper must never
+            # be shown a truncated version of what they are approving
+            # (PROTOCOL.md §8). Refuse to attach; the request stays
+            # undecided and expires, which is fail-closed.
+            store._evidence("surface_attach_failed", rec,
+                            reason="approval_material_too_large")
+            return
         ttl = int(max(30, min(rec["timeout_seconds"], 900)))
         status, payload = self._call("POST", "/approvals", {
-            "tool": self.tool, "summary": summary[:300],
-            "detail": detail[:2000], "ttl": ttl,
+            "tool": self.tool, "summary": summary,
+            "detail": detail, "ttl": ttl,
         })
         qid = payload.get("id")
-        if status == 200 and isinstance(qid, str) and _QUEUE_ID_RE.match(qid):
+        if status == 200 and isinstance(qid, str) and _QUEUE_ID_RE.fullmatch(qid):
             rec["surface_ref"] = qid
             store._evidence("surface_attached", rec, surface_ref=qid)
         else:
@@ -514,7 +540,7 @@ class HttpQueueSurface:
             if qdecision == "allow":
                 choice = "once" if "once" in rec["allowed_choices"] else None
             elif qdecision == "deny":
-                choice = "deny" if "deny" in rec["allowed_choices"] else None
+                choice = "deny"  # refusal is always recordable (decide())
             else:
                 choice = None
             if choice is None:
@@ -574,9 +600,25 @@ async function load(){
   for(const it of items){
     const d=document.createElement('div');
     d.style.border='1px solid #888'; d.style.margin='8px'; d.style.padding='8px';
-    d.innerHTML='<pre></pre>';
-    d.querySelector('pre').textContent=JSON.stringify(it,null,2);
-    for(const choice of it.allowed_choices){
+    const h=document.createElement('p');
+    if(it.action){
+      h.textContent='Frozen action — the service recomputed and verified its digest.';
+    } else {
+      h.textContent='Free-form request — the digest is the host\\'s own and cannot be verified by this service.';
+    }
+    d.appendChild(h);
+    d.innerHTML+='<pre></pre>';
+    d.querySelector('pre').textContent=JSON.stringify(it.action||it,null,2);
+    if(it.display && Object.keys(it.display).length){
+      const p=document.createElement('p');
+      p.textContent='Agent-authored text — evidence only, not verified, never approval input:';
+      const pre=document.createElement('pre');
+      pre.textContent=JSON.stringify(it.display,null,2);
+      d.appendChild(p); d.appendChild(pre);
+    }
+    const choices=it.allowed_choices.includes('deny')
+      ? it.allowed_choices : [...it.allowed_choices,'deny'];
+    for(const choice of choices){
       const b=document.createElement('button'); b.textContent=choice;
       b.onclick=async()=>{await fetch('/v1/approval-requests/'+it.request_id+'/decision',
         {method:'POST',headers:{'Authorization':'Bearer '+tok,'Content-Type':'application/json'},
@@ -723,6 +765,12 @@ def make_handler(config: Config, store: ApprovalStore, surface):
         def do_GET(self):
             if self.path == "/health":
                 return self._send(200, {"ok": True, "service": "sekisho-approval-service"})
+            if config.allow_unauthenticated and not self._host_ok():
+                # The tokenless Host guard covers reads too: a
+                # DNS-rebinding page in the keeper's browser must not
+                # be able to read the queue or a request's status.
+                return self._send(
+                    403, {"error": "tokenless mode requires a loopback Host"})
             if self.path == "/ui":
                 return self._send(200, UI_PAGE.encode(), "text/html; charset=utf-8")
             if self.path == "/queue":
@@ -733,6 +781,11 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                     "action_digest": r["action_digest"],
                     "action": r.get("action"),
                     "display": r.get("display"),
+                    # The display text is written by the agent. It is
+                    # labelled so no surface presents it as verified
+                    # approval material (PROTOCOL.md §8).
+                    "display_origin": "agent-authored"
+                    if r.get("display") else None,
                     "binding": r.get("binding"),
                     "allowed_choices": r["allowed_choices"],
                     "deadline": r["deadline"],
@@ -761,21 +814,32 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                 return self._send(
                     400, {"error": f"unknown request fields: {sorted(unknown)}"})
             digest = data.get("action_digest") or data.get("request_digest") or ""
-            request_id = str(data.get("request_id") or "")
+            request_id = data.get("request_id")
+            if not isinstance(request_id, str):
+                request_id = ""
             choices = data.get("allowed_choices") or []
-            try:
-                timeout = int(data.get("timeout_seconds") or 0)
-            except (TypeError, ValueError, OverflowError):
-                timeout = 0
+            raw_timeout = data.get("timeout_seconds")
+            # Strictly an integer: "30" and 5.9 are not deadlines.
+            timeout = raw_timeout if type(raw_timeout) is int else 0
             schema_version = data.get("schema_version")
             if (type(schema_version) is not int or schema_version != 1
-                    or not request_id
-                    or not DIGEST_RE.match(str(digest))
+                    or not REQUEST_ID_RE.fullmatch(request_id)
+                    or not DIGEST_RE.fullmatch(str(digest))
                     or not isinstance(choices, list) or not choices
                     or any(not isinstance(c, str) or c not in KNOWN_CHOICES
                            for c in choices)
                     or not (5 <= timeout <= 3600)):
                 return self._send(400, {"error": "invalid approval request"})
+            if (not config.allow_persistent_choices
+                    and PERSISTENT_CHOICES & set(choices)):
+                # A session/always decision is a stored grant the
+                # client re-uses without asking the authority again
+                # (PROTOCOL.md §4). Refused unless the deployment
+                # opted in via allow_persistent_choices.
+                return self._send(
+                    400, {"error": "persistent choices (session/always) "
+                                   "require the allow_persistent_choices "
+                                   "config opt-in"})
 
             # Two request shapes share this endpoint (PROTOCOL.md §2
             # and §7):

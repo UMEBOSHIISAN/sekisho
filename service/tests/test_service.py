@@ -644,5 +644,131 @@ class TestMoreConfigErrors(unittest.TestCase):
             svc.build_server(config)
 
 
+class TestPersistentChoices(ServiceTestCase):
+    def test_persistent_choices_refused_by_default(self):
+        for choices in (("always",), ("session", "deny"), ("once", "always")):
+            status, _ = self.running.create(choices=choices)
+            self.assertEqual(status, 400, f"choices={choices}")
+
+    def test_deny_is_always_recordable(self):
+        # The agent picks allowed_choices; it must not be able to
+        # take refusal off the keeper's table.
+        status, _ = self.running.create(choices=("once",))
+        self.assertEqual(status, 202)
+        status, body = self.running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "deny"}, token=OPERATOR)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["choice"], "deny")
+
+    def test_persistent_choices_with_opt_in(self):
+        running = RunningService(make_config(allow_persistent_choices=True))
+        self.addCleanup(running.stop)
+        status, _ = running.create(choices=("always", "deny"))
+        self.assertEqual(status, 202)
+        status, body = running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "always"}, token=OPERATOR)
+        self.assertEqual(status, 200)
+        status, body = running.call(
+            "POST", "/v1/approval-requests/req-1/consume",
+            {"action_digest": DIGEST}, token=AGENT)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["choice"], "always")
+
+
+class TestQueueMaterialLimit(unittest.TestCase):
+    def setUp(self):
+        os.environ["SEKISHO_TEST_AGENT"] = AGENT
+        os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+
+    def test_oversized_approval_material_is_never_sent_truncated(self):
+        queue = StubQueue(decision="allow")
+        self.addCleanup(queue.stop)
+        # Assert on the service side: the request must never be
+        # attached to the queue, so it can never be decided from
+        # material the keeper only partially saw.
+        config = make_config(surface={
+            "kind": "http-queue",
+            "base_url": f"http://127.0.0.1:{queue.port}", "tool": "test"})
+        running = RunningService(config)
+        self.addCleanup(running.stop)
+        big_action = {"method": "shell", "name": "execute",
+                      "arguments": {"command": "x" * 3000}}
+        big_digest = _jcs.action_digest(big_action)
+        status, _ = running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-big",
+            "action_id": "act-big", "action_digest": big_digest,
+            "action": big_action,
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=AGENT)
+        self.assertEqual(status, 202)
+        rec = running.server.store.get("req-big")
+        self.assertIsNone(rec["surface_ref"])
+        # The stub queue flips to "decided" on first GET *if* it was
+        # attached; with no attach there is nothing to fold, and the
+        # request must expire undecided (fail-closed).
+        running.clock[0] += 301
+        status, body = running.call(
+            "GET", "/v1/approval-requests/req-big", token=AGENT)
+        self.assertEqual(body["status"], "expired")
+
+
+class TestStrictRequestFields(ServiceTestCase):
+    def _create_raw(self, **overrides):
+        body = {
+            "schema_version": 1, "request_id": "req-strict",
+            "action_id": "act-1", "action_digest": DIGEST,
+            "action": ACTION,
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }
+        body.update(overrides)
+        return self.running.call("POST", "/v1/approval-requests", body,
+                                 token=AGENT)
+
+    def test_digest_with_trailing_newline_rejected(self):
+        status, _ = self._create_raw(action_digest=DIGEST + "\n")
+        self.assertEqual(status, 400)
+
+    def test_request_id_with_slash_rejected(self):
+        status, _ = self._create_raw(request_id="a/b")
+        self.assertEqual(status, 400)
+
+    def test_string_timeout_rejected(self):
+        status, _ = self._create_raw(timeout_seconds="30")
+        self.assertEqual(status, 400)
+
+    def test_float_timeout_rejected(self):
+        status, _ = self._create_raw(timeout_seconds=5.9)
+        self.assertEqual(status, 400)
+
+    def test_queue_marks_display_as_agent_authored(self):
+        self.running.create()
+        status, items = self.running.call("GET", "/queue", token=OPERATOR)
+        self.assertEqual(status, 200)
+        self.assertEqual(items[0]["display_origin"], "agent-authored")
+
+
+class TestTokenlessGetGuard(unittest.TestCase):
+    def setUp(self):
+        self.running = RunningService(svc.Config({
+            "listen": "127.0.0.1", "port": 0,
+            "allow_unauthenticated": True,
+            "surface": {"kind": "local"},
+            "evidence_path": str(Path(tempfile.mkdtemp()) / "evidence.jsonl"),
+        }))
+        self.addCleanup(self.running.stop)
+
+    def test_get_queue_with_rebinding_host_rejected(self):
+        status, _ = self.running.raw(
+            "GET", "/queue", headers={"Host": "evil.example"})
+        self.assertEqual(status, 403)
+
+    def test_get_queue_with_loopback_host_works(self):
+        status, body = self.running.raw("GET", "/queue")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, [])
+
+
 if __name__ == "__main__":
     unittest.main()

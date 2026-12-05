@@ -18,6 +18,12 @@ decision surface, and enforces the protocol's binding rules:
   (PROTOCOL.md §7);
 - a decision is bound to `(request_id, action_digest)` and can be
   recorded **exactly once**;
+- the keeper can always record `deny` — `allowed_choices` is chosen
+  by the agent and must not be able to take refusal off the table —
+  while the persistent choices `session`/`always` are refused at
+  intake unless the deployment opts in
+  (`"allow_persistent_choices": true`): a stored grant re-used
+  later bypasses the authority (PROTOCOL.md §4);
 - an approval can be **consumed exactly once**, before the effect
   and before the deadline; a denial cannot be consumed at all;
 - no decision by the deadline → **expired** → the gate withholds
@@ -70,7 +76,7 @@ name cannot) — but they are exposure reduction, not authentication.
 | `surface.kind` | Behaviour |
 | --- | --- |
 | `local` | Decisions via this service's operator API / web queue (bundled default). |
-| `http-queue` | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`, optional key from `key_env`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Point this at a chat, watch, or phone approval queue you already run. The client is hardened like the protocol asks of any client: `https` is required outside loopback, redirects and environment proxies are refused (the key never travels to a redirect target), responses are size-capped, and a `key_env` that cannot be resolved is a startup error. Decisions arrive only by folding the queue's answers — the operator API refuses decisions in this mode. |
+| `http-queue` | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`, optional key from `key_env`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Approval material that does not fit the queue's fields (summary 300 / detail 2000 characters) is never truncated to fit: the surface refuses to attach and the request expires undecided. Point this at a chat, watch, or phone approval queue you already run. The client is hardened like the protocol asks of any client: `https` is required outside loopback, redirects and environment proxies are refused (the key never travels to a redirect target), responses are size-capped, and a `key_env` that cannot be resolved is a startup error. Decisions arrive only by folding the queue's answers — the operator API refuses decisions in this mode. |
 | `none` | No surface: every request expires undecided, and the operator API refuses decisions. Demonstrates fail-closed. |
 
 To plug in another surface, implement the two-method interface
@@ -106,17 +112,24 @@ folding pattern, including the unmappable-decision → expired rule.
 python3 -m unittest discover -s service/tests -v
 ```
 
-47 tests: happy paths (approve/deny/idempotent retry), the
+58 tests: happy paths (approve/deny/idempotent retry), the
 fail-closed set (expiry, digest mismatch — including a submitted
 digest that does not match the submitted action — double decision,
 double consume, consume-before-decision, consume-after-deadline,
 consume of a denial, decision without the operator credential,
 choice outside the allowed set, idempotent retry with different
-parameters), malformed requests answered with 400/401 rather than a
-dropped connection, the `none` surface refusing operator decisions,
-tokenless mode and its browser guards, configuration errors refusing
+parameters), the choice rules (persistent choices refused without
+the opt-in, `deny` recordable even when not offered, the queue item
+labelling agent-authored display text), strict request fields
+(a digest with a trailing newline, a request ID with a slash, a
+string or float `timeout_seconds` are all refused), malformed
+requests answered with 400/401 rather than a dropped connection,
+the `none` surface refusing operator decisions, tokenless mode and
+its browser guards (POST and GET), configuration errors refusing
 to start (including named-but-unresolvable credentials, identical
 agent/operator tokens, and an unwritable evidence path), the
 free-form (host-bound) request shape, and the http-queue surface
-folding an external `allow` to `once` and a `deny` to `deny` (and
-degrading to expiry when the queue is unreachable).
+folding an external `allow` to `once` and a `deny` to `deny`,
+degrading to expiry when the queue is unreachable, and refusing to
+attach approval material too large for the queue's fields rather
+than truncating it.

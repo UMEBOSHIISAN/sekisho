@@ -38,9 +38,12 @@ An **action** is a JSON object with exactly three keys:
 - `arguments` — every parameter that determines the effect: repository,
   branch, head SHA, base SHA, recipient, body hash, target paths, force
   flags. If a parameter can change what happens in the world, it MUST
-  be inside `arguments`. Free-form command text MAY be carried for
-  display, but a free-form command is **evidence, not a binding**: only
-  structured fields can be bound (see §7).
+  be inside `arguments`. A command string carried inside `arguments`
+  (digest vector 2) is bound **as text**: the digest proves exactly
+  which text was approved. It does not freeze the command's *effect*,
+  which depends on state the digest does not capture — so for the
+  claim that follows from an approval, a free-form command remains
+  **evidence, not a binding** (see §7).
 
 The **action digest** is:
 
@@ -82,8 +85,10 @@ freeze → request → pending → decision → consume → effect → receipt �
 1. **Freeze.** The adapter constructs the action object from the
    operation the agent is about to perform, computes `action_digest`,
    and assigns a fresh `action_id` and a fresh `request_id`. A freeze
-   also fixes `expires_at`: approvals have a TTL (10 minutes is the
-   reference default) that a review step MUST NOT extend.
+   also fixes `expires_at`: approvals have a TTL, carried by the
+   request's `timeout_seconds` (§4) and fixed at freeze, that a
+   review step MUST NOT extend. (10 minutes is a common choice; the
+   reference service imposes no default of its own.)
 2. **Request.** The adapter submits the request (§4) to the approval
    service. The service stores it as **pending** and appends a
    `requested` event to the ledger.
@@ -228,6 +233,15 @@ the rules above):
 - A status body for a consumed request still reports the decision,
   with `consumed: true`: the approval is spent, and a client MUST
   NOT treat that body as a live approval.
+- `allowed_choices` is chosen by the agent, so two rules protect the
+  keeper's side of the table: the reference service refuses
+  `session`/`always` at intake unless the deployment opts in
+  (`allow_persistent_choices`), and a `deny` decision is recordable
+  whether or not the agent offered it — a request must not be able
+  to take refusal off the table.
+- Approval material that does not fit the http-queue surface's
+  fields is never truncated to fit: the surface refuses to attach
+  and the request expires undecided (§8).
 
 ## 6. Fail-closed rules
 
@@ -266,12 +280,21 @@ Everything below ends in refusal, never in a degraded approval:
   explicit force boolean), `github.create_pr` (repository, head/base
   branches, head SHA, hash of title+body — never the raw text), a
   deletion over a fixed path set, a send with a fixed recipient and a
-  body hash.
+  body hash. In the §2 action object these are (method, name) pairs —
+  `git`/`merge_pr`, `git`/`push`, `git`/`create_pr` — and the vectors
+  and the reference implementations use that vocabulary; the dotted
+  names above are the same operations in the ledger's naming, not a
+  second set of operations.
 - **Free-form operations** (an arbitrary shell command, an arbitrary
-  message body) cannot be frozen in this sense. They are routed for a
-  human decision with the full text shown, and recorded as evidence;
-  the record MUST NOT be presented as an "approved action" in the
-  digest-binding sense.
+  message body) cannot be frozen in this sense. A shell command
+  carried as a structured action (`shell`/`execute`, digest vector 2)
+  is digest-bound *as text* — the approval provably names the exact
+  string — but its effect depends on the working directory, the
+  environment, and the shell's interpretation, none of which the
+  digest captures, so the approval is evidence-grade. Free-form
+  operations are routed for a human decision with the full text
+  shown, and recorded as evidence; the record MUST NOT be presented
+  as an "approved action" in the digest-binding sense.
 
 ## 8. Approval material and the rubber-stamp problem
 
