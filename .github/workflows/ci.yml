@@ -16,7 +16,11 @@ jobs:
         run: python3 spec/check_vectors.py
       - name: Approval service tests
         run: python3 -m unittest discover -s service/tests
+      - name: Reference client tests
+        run: python3 -m unittest discover -s client/tests
       - name: Reconciler self-test (incl. bypass detection)
         run: bash reconciler/run_selftest.sh
       - name: Demo loop (freeze -> approve -> execute -> reconcile)
         run: bash examples/run_demo.sh
+      - name: EN/JA parity, test counts, Python 3.9 grammar
+        run: python3 scripts/check_parity.py
