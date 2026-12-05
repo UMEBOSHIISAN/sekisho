@@ -227,9 +227,16 @@ the rules above):
   state change is written to the evidence log (flushed and fsynced)
   *before* it takes effect, so a write failure leaves the state
   unchanged and fails closed. The durable-ledger form of the rule is
-  §11, implemented by the canonical ledger (mothership); the
-  reference store's evidence log is append-mode and not
-  tamper-evident.
+  §11, implemented by the canonical ledger (mothership). The
+  reference store's evidence log is append-mode and
+  **hash-chained**: each line carries the previous line's chain
+  hash, so an edited, deleted, inserted, or reordered line is
+  detectable by any verifier that checks the chain — the reference
+  store itself refuses to start over a log whose chain does not
+  verify. The chain does not detect tail truncation (a shortened
+  log is still a valid chain prefix) or a wholesale rewrite by
+  someone who can re-chain the whole file; an external anchor for
+  the chain head (§11) is what covers those.
 - A status body for a consumed request still reports the decision,
   with `consumed: true`: the approval is spent, and a client MUST
   NOT treat that body as a live approval.
@@ -312,12 +319,18 @@ answer is to constrain what a decision is made *from*:
   safe because…") MUST NOT be approval input. It may be displayed,
   clearly marked as agent-authored, but no decision rule may consume
   it.
-- Rendering MUST escape confusables (homoglyphs, bidirectional text
-  controls) — the approval screen is an injection surface
-  (cf. OWASP ASI09). These rendering rules are requirements on the
-  authority's display layer; the reference approval service performs
-  no confusable-escaping of its own (it serves JSON records), so a
-  deployment's decision surface is where they apply.
+- Rendering MUST escape the characters that make a display lie
+  about its own content: bidirectional text controls, zero-width
+  characters, and C0/C1 control characters MUST be replaced by
+  visible literal spellings — the approval screen is an injection
+  surface (cf. OWASP ASI09). Confusable *letters* (homoglyphs) are
+  a stronger property: a renderer that does not detect them MUST
+  NOT claim to. The reference approval service renders approval
+  material itself (`service/render.py`) with exactly the
+  control-class escaping above and no homoglyph detection, and its
+  surfaces consume that rendered material; a deployment surface
+  that renders on its own inherits the same requirement and the
+  same honesty rule.
 - Merges are human-only. Delegation, where it exists at all, is
   explicit, default-off, scope-limited, and never covers merges.
 - There is no auto-approval option and no LLM-issued approval: a

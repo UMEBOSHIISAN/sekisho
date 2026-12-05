@@ -33,14 +33,19 @@ PAIRS = [
     ("docs/HARDNESS.md", "docs/HARDNESS.ja.md"),
     ("docs/COVERAGE.md", "docs/COVERAGE.ja.md"),
     ("docs/CLAIMS.md", "docs/CLAIMS.ja.md"),
+    ("docs/POSITIONING.md", "docs/POSITIONING.ja.md"),
     ("adapters/ADAPTER-GUIDE.md", "adapters/ADAPTER-GUIDE.ja.md"),
     ("bridge/README.md", "bridge/README.ja.md"),
+    ("conformance/README.md", "conformance/README.ja.md"),
+    ("examples/scheduled-reconcile.md",
+     "examples/scheduled-reconcile.ja.md"),
 ]
 
 SUITES = {
     "service": ROOT / "service" / "tests",
     "client": ROOT / "client" / "tests",
     "bridge": ROOT / "bridge" / "tests",
+    "examples": ROOT / "examples" / "tests",
 }
 
 COUNT_FILES = ["README.md", "README.ja.md", "service/README.md"]

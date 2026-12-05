@@ -61,13 +61,19 @@ for the shapes its providers can see.
 **Evidence.** `bash reconciler/run_selftest.sh` — fixture worlds
 covering a clean landing, an unrecorded merge, a direct push, a
 swapped branch head, a wrong-branch record, superseded pushes, a
-recorded merge, and a closed-unmerged PR.
+force-pushed-away record that must stay unlanded, a recorded
+merge, a closed-unmerged PR, and the ls-remote provider over a
+push-gated world.
 
 **Scope.** Detection, not prevention (Level 1,
-`docs/HARDNESS.md`). A superseded push is reported as unlanded
-indefinitely — known behaviour, stated in
-`reconciler/README.md`. Shapes outside the providers' view are
-outside the claim.
+`docs/HARDNESS.md`). A superseded push is classified as
+superseded — not unlanded — when ancestry is known (the live
+compare API, or an offline commit graph); where ancestry is
+unknown, including the whole `ls-remote` provider, it reads
+unlanded, as stated in `reconciler/README.md`. The superseded
+classification never weakens the unmatched direction: a landed
+change with no record is flagged exactly as before. Shapes
+outside the providers' view are outside the claim.
 
 ## The demo loop
 
@@ -126,10 +132,12 @@ unspent approval is flagged by the reconciler's `--evidence` join,
 and a planted unrecorded merge is still detected.
 
 **Scope.** The bridge's output is exactly as trustworthy as the
-evidence file's placement outside the agent's reach: the log is
-append-mode, not tamper-evident, so a wholesale rewritten log is
-outside this claim (the bridge catches internal inconsistencies,
-not replacements). Only the git operations with ground truth
+evidence file's placement outside the agent's reach, plus the
+log's hash chain: the bridge verifies the chain before deriving
+anything, so an edited, deleted, inserted, or reordered line
+stops the export — but a shortened log (still a valid chain
+prefix) and a wholesale re-chained replacement remain outside
+this claim. Only the git operations with ground truth
 (`push` / `create_pr` / `merge_pr`) are derived; a consumed
 approval for anything else stops the export rather than being
 silently dropped.

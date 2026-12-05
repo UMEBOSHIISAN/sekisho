@@ -349,8 +349,9 @@ run degraded. That is a feature (PROTOCOL.md §6), not a bug.
 | `operator_token_env` | — | *Name* of the env var holding the operator token. Required unless `allow_unauthenticated`. |
 | `allow_unauthenticated` | `false` | Tokenless mode. Loopback bind only, and conflicts with configured tokens — both are startup errors. |
 | `allow_persistent_choices` | `false` | Requests offering the persistent choices `session`/`always` are refused at intake (400) unless this opt-in is set: a stored grant re-used later bypasses the authority (PROTOCOL.md §4). Independently of this setting, the keeper can always record `deny`, even if the agent did not offer it. |
+| `require_bound_action` | `false` | When `true`, free-form (host-bound) requests are refused at intake (400): the deployment accepts only approvals the service can verify against the frozen action itself. |
 | `surface` | `{"kind": "local"}` | Where decisions come from; see below. |
-| `evidence_path` | `"evidence.jsonl"` | Evidence log (append-mode; not tamper-evident — see `service/README.md`), relative to the service's working directory. Must be a non-empty string and writable at startup, or the service refuses to start. |
+| `evidence_path` | `"evidence.jsonl"` | Evidence log (append-mode, hash-chained — see `service/README.md`), relative to the service's working directory. Must be a non-empty string and writable at startup, and an existing log's chain must verify, or the service refuses to start. |
 
 Decision surfaces (`surface.kind`):
 
@@ -434,16 +435,18 @@ conducted for this project could find, is the combination:
 | Path | What |
 | --- | --- |
 | `spec/PROTOCOL.md` | The protocol, frozen at v1: lifecycle (freeze → decision → consume → receipt → independent verification), digest rules with conformance vectors (`digest-vectors.json`, `jcs.py`), fail-closed rules, the restore rule, and the correspondence table with the WIMSE tool-call-proof draft. |
-| `service/` | Reference approval service (Python stdlib): pending store, pluggable decision surfaces (bundled local queue; a generic http-queue surface for the chat/watch/phone queue you already run), separate ask/answer credentials, append-mode evidence log. |
+| `service/` | Reference approval service (Python stdlib): pending store, pluggable decision surfaces (bundled local queue; a generic http-queue surface for the chat/watch/phone queue you already run), separate ask/answer credentials, hash-chained evidence log, authority-side rendering of approval material. |
 | `client/` | Hardened reference client (Python stdlib): the adapter guide's checklist as runnable code — echo and (status, body) pairing checks, redirect refusal, response caps, explicit credential failure — plus `run_gated`, the whole freeze → ask → consume → effect loop around one call. |
-| `bridge/` | Evidence bridge: derives gate records from the approval service's evidence log on the authority side — one record per consumed approval, the frozen action re-verified against its recorded digest, all-or-nothing fail-closed export. |
-| `reconciler/` | Read-only reconciler: gate records vs. the git host's actual state, both directions of mismatch, exit codes 0/2/1, config-driven multi-target runs, pagination. Ships with a self-test whose central case is a **deliberate bypass that must be detected**. |
+| `bridge/` | Evidence bridge: derives gate records from the approval service's evidence log on the authority side — one record per consumed approval, the frozen action re-verified against its recorded digest, the evidence chain verified before anything is derived, all-or-nothing fail-closed export. |
+| `reconciler/` | Read-only reconciler: gate records vs. the git host's actual state, both directions of mismatch, an ancestry-aware superseded classification, `gh` and `git ls-remote` providers, exit codes 0/2/1, config-driven multi-target runs, pagination. Ships with a self-test whose central case is a **deliberate bypass that must be detected**. |
+| `conformance/` | Black-box conformance kit: point it at *your* approval service and it checks the protocol's wire contract (digest binding, single-use consume, fail-closed ordering, expiry). Passes the reference service; fails the bundled deliberately-broken fixture. |
 | `adapters/` | The adapter guide (the thinness rules) and the Hermes adapter conformance notes — the reference implementation lives upstream as NousResearch/hermes-agent PRs [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489), not as a fork here. |
 | `docs/THREAT-MODEL.md` | Rubber-stamping, injection through the approval screen, normalization bugs, ledger rollback, TOCTOU, persistence-grant leaks — and what the design does and does not do about each. |
 | `docs/HARDNESS.md` | Level 1 is measurement and evidence, and may not be called enforcement. Level 2 is a privilege-separated executor. Platform rulesets are a backstop on a separate axis. |
 | `docs/COVERAGE.md` | The guarantee extends only to traffic that passes through the gate. A template for stating coverage per agent and per exit — including the paths that are *not* covered. |
 | `docs/CLAIMS.md` | The claims register: every public claim this repo makes, the evidence command that backs it, and the scope it holds in. |
-| `examples/` | The demo loop above. |
+| `docs/POSITIONING.md` | An honest comparison with the closest existing work — every row as documented by its makers, including where sekisho is weaker. |
+| `examples/` | The demo loop above, a wrapper that gates an arbitrary shell command (`sekisho_run.py`), and a scheduled-reconciliation template (systemd / cron). |
 
 ## What this is not
 
@@ -525,20 +528,23 @@ category is referenced in positioning only. See `spec/PROTOCOL.md`
 
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
-python3 -m unittest discover -s service/tests    # 60 tests
+python3 -m unittest discover -s service/tests    # 79 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
 Expected: the vector check ends with `14/14 vectors ok` (8 positive,
-6 negative), the unit tests report `OK` (60 tests), the self-test
+6 negative), the unit tests report `OK` (79 tests), the self-test
 ends with `SELFTEST PASS`, and the demo ends with `DEMO PASS`.
 These are exactly the four commands CI runs.
 
-Two more suites are not yet wired into CI:
+More suites are not yet wired into CI:
 
 ```bash
 python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
+python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
+bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
 python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 

@@ -26,6 +26,34 @@ the approval-authority side, where the agent cannot forge or
 rewrite it (see `../reconciler/README.md`). The demo shows the
 shape of the loop, not its trust placement.
 
+## `sekisho_run.py` — gate an arbitrary shell command
+
+```bash
+python3 examples/sekisho_run.py --endpoint http://127.0.0.1:8931 \
+    -- rm -rf /tmp/example-scratch
+bash examples/run_shell_demo.sh   # approve -> runs; deny -> doesn't
+```
+
+The command line after `--` is frozen, exactly as given, as the
+shell action; the approval is requested, waited for, and consumed;
+only then does exactly the frozen text run through the shell. Exit
+codes keep the outcomes distinct: the command's own code when it
+ran, `3` when the gate did not approve, `2` on transport failure,
+`1` on usage errors. The approval is recorded in the service's
+evidence — and that is the honest limit: a shell command's effects
+have no external ground truth, so this exit is **recorded, not
+reconcilable** (see `../docs/COVERAGE.md`). The wrapper gates only
+what is actually run through it.
+
+## `scheduled-reconcile.md` — run the reconciler on a schedule
+
+A systemd service + timer and a cron line for running the
+reconciler periodically, with the operational notes that make it
+mean something: a read-only credential that is not the agent's, a
+host the agent cannot reach, and alerting that keeps exit 2
+(mismatches — the alarm) distinct from exit 1 (the checker itself
+broke).
+
 ## `wrap_tool_call.py` — the generic adapter shape
 
 The second worked adapter (after Hermes): a plain function call

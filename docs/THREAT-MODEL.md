@@ -80,8 +80,12 @@ append-only ledger; the hash-chain anchor lives outside the ledger so
 a rolled-back ledger is detectable. That is the rule for the
 canonical ledger (mothership). The reference service's built-in store
 is weaker and says so: an in-memory compare-and-swap plus an
-append-mode evidence log with no hash chain and no external anchor —
-evidence, not tamper evidence.
+append-mode evidence log that is hash-chained — edits, deletions,
+insertions, and reordering are detectable by the store at startup
+and by any verifier — but has no external anchor, so a shortened log
+or a wholesale re-chained one still verifies: evidence with tamper
+detection for in-place edits, not the canonical ledger's tamper
+evidence.
 
 ## 5. Detection is bounded by coverage
 

@@ -32,6 +32,13 @@ python3 reconcile.py \
   --records gate-records.jsonl \
   --evidence evidence.jsonl
 
+# Without the gh CLI: ground truth via git ls-remote (same report
+# format; merge detection unavailable — see the coverage limits)
+python3 reconcile.py \
+  --repo example-org/example-repo \
+  --records gate-records.jsonl \
+  --provider ls-remote
+
 ./run_selftest.sh
 ```
 
@@ -77,6 +84,9 @@ their absence is not an accusation.
 
 Ground truth is exactly two things: the **current branch heads** and
 the **merged PRs** (number, head SHA, merge commit SHA, merge time).
+(With `--provider ls-remote`, ground truth is the branch heads plus
+every other ref's SHA, and the merged-PR half is unavailable — see
+the coverage limits.)
 
 - **unmatched_github_changes** — landed, but no record explains it:
   a merged PR with no corresponding `merge_pr` record (same PR number
@@ -84,9 +94,19 @@ the **merged PRs** (number, head SHA, merge commit SHA, merge time).
   branch head explained by no record and no recorded merge. *This is
   the bypass detector.*
 - **unlanded_gate_records** — recorded, but the record's `head_sha`
-  appears nowhere in the current state: recorded-but-never-landed,
-  or landed-and-since-overwritten/deleted. This tool cannot
+  appears nowhere in the current state and no current state SHA
+  descends from it: recorded-but-never-landed, or
+  landed-and-since-overwritten/deleted. This tool cannot
   distinguish the two, and says so.
+- **superseded_gate_records** — recorded, the record's `head_sha`
+  is gone from the current state, but a current state SHA
+  *descends* from it: the change landed and was later replaced by
+  a descendant (typically the next gated push on the same branch).
+  Informational — **not** counted as a mismatch and never reduces
+  the exit code's inputs. Ancestry comes from the fixtures commit
+  graph (`commits.json` in the fixture dir) offline, or the GitHub
+  compare API live; where ancestry is unknown, nothing is
+  classified superseded.
 - **records_without_consumed_approval** — only with `--evidence`:
   a record naming an approval (`request_id` + `action_digest`) that
   the evidence log never shows as consumed. The record claims an
@@ -110,15 +130,30 @@ the **merged PRs** (number, head SHA, merge commit SHA, merge time).
   the head moves.
 - A deleted branch turns its push records "unlanded" in normal
   operation. Unlanded means "needs a look", not "wrongdoing".
-- **Superseded pushes stay "unlanded" too.** A branch that is pushed
-  through the gate twice leaves two records; only the second head is
-  current state, so the first record reports unlanded forever. On a
-  busy branch this is expected noise, not an alarm — but it does
-  mean exit 2 alone does not tell you whether you are looking at a
-  bypass or at bookkeeping. Read the classification, not just the
-  code. (The self-test's `fixtures-bypass/` case pins this behaviour;
-  ancestry-aware reconciliation that could retire superseded records
-  is a known extension, not implemented here.)
+- **Superseded pushes are classified, with ancestry.** A branch
+  pushed through the gate twice leaves two records; only the second
+  head is current state. When ancestry is known (live: the compare
+  API; offline: a `commits.json` commit graph in the fixture dir),
+  the first record is reported as *superseded* — it landed, and a
+  descendant replaced it — instead of staying "unlanded" forever.
+  Two things ancestry never does: a record whose head was
+  force-pushed away (unknown to the graph / unreachable via the
+  API) stays **unlanded** — an unexplained disappearance is not a
+  pass — and the superseded classification never touches the
+  unmatched direction: a branch head with no record is flagged
+  exactly as before. Where ancestry is unavailable (the
+  `ls-remote` provider carries no commit graph), records classify
+  exactly as they did before ancestry support: superseded pushes
+  read "unlanded", which on a busy branch is expected noise, not an
+  alarm. Read the classification, not just the code. (The
+  self-test's cases 6, 8, and 9 pin all three behaviours.)
+- **The `ls-remote` provider cannot see merges.** It reports
+  `merged_prs: 0` and produces no unmatched-merge findings; worse,
+  a merge landing moves the target branch's head to a merge commit
+  no gate record carries, and ls-remote cannot link the two, so
+  that head reads as an unmatched branch head. Deployments that
+  gate merges should use the `gh` provider; ls-remote fits
+  push-gated workflows.
 - Merge-commit/head-SHA correspondence depends on the host's
   responses; with squash merges the head SHA may not survive in
   history, and the PR-number + head-SHA record match is the fallback.
@@ -133,6 +168,8 @@ the **merged PRs** (number, head SHA, merge commit SHA, merge time).
   independence is the point.
 - Run it on a schedule (e.g. daily, and on merge events). Exit 2 is
   the keeper's alarm; exit 0 is silence; exit 1 is a broken
-  reconciler and is reported separately.
+  reconciler and is reported separately. A ready-made systemd /
+  cron template with the exit-code alerting split out is in
+  [`../examples/scheduled-reconcile.md`](../examples/scheduled-reconcile.md).
 - Responding to a mismatch (revoking credentials, freezing a lane) is
   an operations procedure, not part of this tool.

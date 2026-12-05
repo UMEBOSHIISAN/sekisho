@@ -24,6 +24,9 @@ decision surface, and enforces the protocol's binding rules:
   intake unless the deployment opts in
   (`"allow_persistent_choices": true`): a stored grant re-used
   later bypasses the authority (PROTOCOL.md §4);
+- a deployment may refuse the free-form shape entirely
+  (`"require_bound_action": true`): only approvals the service can
+  verify against the frozen action itself are then issued;
 - an approval can be **consumed exactly once**, before the effect
   and before the deadline; a denial cannot be consumed at all;
 - no decision by the deadline → **expired** → the gate withholds
@@ -96,19 +99,27 @@ folding pattern, including the unmappable-decision → expired rule.
 - The service does not authenticate *who* the operator is beyond
   possession of the operator token; `decided_by` is a self-declared
   string, logged with control characters stripped and length capped.
-- The evidence log is append-mode, **not tamper-evident**: no hash
-  chain, no external anchor. It is evidence only while it lives
-  outside the agent's reach; tamper evidence is the canonical
-  ledger's job (mothership), not this minimal store's. For
-  action-bound requests the `requested` line also carries the
-  frozen action — that is what the
-  [evidence bridge](../bridge/README.md) re-verifies against the
-  recorded digest and turns into gate records for the reconciler.
-- The service renders the keeper's approval material as data; it
-  performs no confusable/bidi escaping of its own. PROTOCOL.md §8's
-  rendering rules are requirements on the authority's display layer
-  — a deployment whose surface renders agent text must apply them
-  there.
+- The evidence log is append-mode and **hash-chained**: every line
+  carries the previous line's chain hash, the service verifies the
+  whole log at startup and refuses to start over a broken or
+  unchained one, and the bridge and reconciler verify the chain
+  before trusting the log. The chain detects edits, deletions,
+  insertions, and reordering; it does not detect tail truncation
+  or a wholesale re-chaining rewrite — deployment-grade tamper
+  evidence (an external anchor for the chain head) is the
+  canonical ledger's job (mothership). For action-bound requests
+  the `requested` line also carries the frozen action — that is
+  what the [evidence bridge](../bridge/README.md) re-verifies
+  against the recorded digest and turns into gate records for the
+  reconciler.
+- Approval material is rendered on the authority side
+  (`render.py`) from the verified action: C0/C1 control
+  characters, bidirectional controls, and zero-width characters
+  are escaped to their literal `\uXXXX` spellings, and the
+  renderer never truncates. Confusable *letters* (homoglyphs) are
+  not detected and not claimed (PROTOCOL.md §8). `/queue` carries
+  the rendered material; the bundled UI and the http-queue surface
+  consume it.
 
 ## Tests
 
@@ -116,7 +127,7 @@ folding pattern, including the unmappable-decision → expired rule.
 python3 -m unittest discover -s service/tests -v
 ```
 
-60 tests: happy paths (approve/deny/idempotent retry), the
+79 tests: happy paths (approve/deny/idempotent retry), the
 fail-closed set (expiry, digest mismatch — including a submitted
 digest that does not match the submitted action — double decision,
 double consume, consume-before-decision, consume-after-deadline,
@@ -139,4 +150,10 @@ attach approval material too large for the queue's fields rather
 than truncating it. The evidence-trail tests pin what each evidence
 line carries — in particular that the `requested` line of an
 action-bound request carries the frozen action verbatim, and a
-host-bound request's line carries none.
+host-bound request's line carries none. The chain tests pin the
+hash chain itself: written lines verify, a restart continues the
+chain, and an edited or unchained legacy log refuses to start. The
+renderer tests pin the escaping scope (control classes escaped,
+confusable letters explicitly not), and the `require_bound_action`
+tests pin the free-form refusal at intake when a deployment
+requires the bound shape.

@@ -365,8 +365,9 @@ curl -s -X POST http://127.0.0.1:8931/v1/approval-requests/<id>/decision \
 | `operator_token_env` | — | operator トークンを保持する環境変数の*名前*。`allow_unauthenticated` でない限り必須です。 |
 | `allow_unauthenticated` | `false` | トークンなしモード。ループバックへのバインドのみで、設定されたトークンとは競合します — どちらも起動エラーです。 |
 | `allow_persistent_choices` | `false` | 永続的な選択肢 `session`/`always` を提示するリクエストは、この opt-in が設定されていない限り受け付け時に拒否（400）されます：後で再利用される保存済み許可は、オーソリティを迂回します（PROTOCOL.md §4）。この設定にかかわらず、番人は常に `deny` を記録できます。エージェントが提示していなくてもです。 |
+| `require_bound_action` | `false` | `true` の場合、自由形式（ホスト束縛）のリクエストは受け付け時に拒否（400）されます：その配備が受け入れるのは、サービスが凍結アクション自体に対して検証できる承認だけです。 |
 | `surface` | `{"kind": "local"}` | 判断の出どころ。下記を参照。 |
-| `evidence_path` | `"evidence.jsonl"` | 証跡ログ（append モード。改竄耐性はありません — `service/README.md` を参照）。サービスの作業ディレクトリからの相対パスです。空でない文字列で、起動時に書き込み可能でなければならず、そうでなければサービスは起動を拒否します。 |
+| `evidence_path` | `"evidence.jsonl"` | 証跡ログ（append モード、ハッシュチェーン化 — `service/README.md` を参照）。サービスの作業ディレクトリからの相対パスです。空でない文字列で、起動時に書き込み可能でなければならず、既存のログはチェーンが検証できなければならず、そうでなければサービスは起動を拒否します。 |
 
 判断サーフェス（`surface.kind`）：
 
@@ -451,16 +452,18 @@ python3 reconciler/reconcile.py \
 | パス | 内容 |
 | --- | --- |
 | `spec/PROTOCOL.ja.md` | v1 で凍結されたプロトコル：ライフサイクル（フリーズ → 判断 → 消費 → レシート → 独立した検証）、適合ベクトル付きのダイジェスト規則（`digest-vectors.json`、`jcs.py`）、フェイルクローズド規則、復元ルール、そして WIMSE tool-call-proof ドラフトとの対応表。 |
-| `service/` | 参照承認サービス（Python 標準ライブラリ）：保留ストア、差し替え可能な判断サーフェス（同梱のローカルキュー。あなたがすでに運用しているチャット／時計／電話のキューのための汎用 http-queue サーフェス）、分離された聞く側／答える側の資格情報、append モードの証跡ログ。 |
+| `service/` | 参照承認サービス（Python 標準ライブラリ）：保留ストア、差し替え可能な判断サーフェス（同梱のローカルキュー。あなたがすでに運用しているチャット／時計／電話のキューのための汎用 http-queue サーフェス）、分離された聞く側／答える側の資格情報、ハッシュチェーン化された証跡ログ、オーソリティ側での承認材料の描画。 |
 | `client/` | 硬化された参照クライアント（Python 標準ライブラリ）：アダプターガイドのチェックリストを実行可能なコードにしたもの — エコーと（ステータス、ボディ）のペアリングのチェック、リダイレクトの拒否、応答の上限、資格情報の明示的な失敗 — に加えて、1 回の呼び出しを包むループ全体（フリーズ → 問い合わせ → 消費 → 効果）の `run_gated`。 |
-| `bridge/` | 証跡ブリッジ：承認サービスの証跡ログから、オーソリティ側でゲート記録を導出します — 消費された承認 1 件につき記録 1 件、凍結アクションを記録されたダイジェストと再検証し、エクスポートは all-or-nothing の fail-closed。 |
-| `reconciler/` | 読み取り専用のリコンサイラ：ゲート記録と git ホストの実際の状態、両方向の不一致、終了コード 0/2/1、設定駆動の複数ターゲット実行、ページネーション。中心のケースが**検出されなければならない意図的な迂回**であるセルフテストが付属します。 |
+| `bridge/` | 証跡ブリッジ：承認サービスの証跡ログから、オーソリティ側でゲート記録を導出します — 消費された承認 1 件につき記録 1 件、凍結アクションを記録されたダイジェストと再検証し、何かを導出する前に証跡チェーンを検証し、エクスポートは all-or-nothing の fail-closed。 |
+| `reconciler/` | 読み取り専用のリコンサイラ：ゲート記録と git ホストの実際の状態、両方向の不一致、祖先を考慮した superseded 分類、`gh` と `git ls-remote` のプロバイダー、終了コード 0/2/1、設定駆動の複数ターゲット実行、ページネーション。中心のケースが**検出されなければならない意図的な迂回**であるセルフテストが付属します。 |
+| `conformance/` | ブラックボックスの適合キット：*あなたの*承認サービスに向ければ、プロトコルのワイヤ契約（ダイジェスト束縛、単回使用の消費、fail-closed の順序、失効）をチェックします。参照サービスには合格し、同梱の意図的に壊れたフィクスチャには不合格になります。 |
 | `adapters/` | アダプターガイド（薄さの規則）と Hermes アダプターの適合ノート — 参照実装はここでのフォークではなく、上流の NousResearch/hermes-agent PR [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489) として存在します。 |
 | `docs/THREAT-MODEL.ja.md` | ラバースタンプ、承認画面経由のインジェクション、正規化バグ、台帳のロールバック、TOCTOU、永続許可の漏出 — そして設計がそれぞれについて何をし、何をしないか。 |
 | `docs/HARDNESS.ja.md` | レベル 1 は計測と証跡であり、強制と呼んではいけません。レベル 2 は権限分離された実行者です。プラットフォームのルールセットは別の軸の底支えです。 |
 | `docs/COVERAGE.ja.md` | 保証が及ぶのはゲートを通過するトラフィックだけです。エージェントごと・出口ごとに — カバーされて*いない*経路も含めて — カバレッジを述べるためのテンプレート。 |
 | `docs/CLAIMS.ja.md` | 主張の登録簿：この repo が行うすべての公の主張、それを裏づける証拠のコマンド、そして主張が成り立つ範囲。 |
-| `examples/` | 上記のデモループ。 |
+| `docs/POSITIONING.ja.md` | 最も近い既存の仕事との正直な比較 — すべての行は制作者の文書どおりで、sekisho が弱いところも含みます。 |
+| `examples/` | 上記のデモループ、任意のシェルコマンドをゲートするラッパー（`sekisho_run.py`）、定期リコンサイルの雛形（systemd / cron）。 |
 
 ## これではないもの
 
@@ -543,20 +546,23 @@ appeared」で失敗する。** デモエージェントがサービスに到達
 
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
-python3 -m unittest discover -s service/tests    # 60 tests
+python3 -m unittest discover -s service/tests    # 79 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
 期待される結果：ベクトルのチェックは `14/14 vectors ok`（肯定 8 件、
-否定 6 件）で終わり、単体テストは `OK`（60 件）と報告し、
+否定 6 件）で終わり、単体テストは `OK`（79 件）と報告し、
 セルフテストは `SELFTEST PASS` で終わり、デモは `DEMO PASS` で
 終わります。これらは CI が実行するちょうど 4 つのコマンドです。
 
-まだ CI に組み込まれていないスイートが 2 つあります：
+まだ CI に組み込まれていないスイートが他にもあります：
 
 ```bash
 python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
+python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
+bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
 python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 
