@@ -55,6 +55,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spec"))
 import jcs as _jcs  # noqa: E402  (the reference action-digest implementation)
+import evidence_chain as _chain  # noqa: E402  (evidence-log hash chain)
+import render as _render  # noqa: E402  (authority-side approval-material renderer)
 
 KNOWN_CHOICES = {"once", "session", "always", "deny"}
 PERSISTENT_CHOICES = {"session", "always"}
@@ -85,6 +87,7 @@ class Config:
         unknown = set(raw) - {"listen", "port", "agent_token_env",
                               "operator_token_env", "allow_unauthenticated",
                               "allow_persistent_choices",
+                              "require_bound_action",
                               "surface", "evidence_path"}
         if unknown:
             raise ConfigError(f"unknown config keys: {sorted(unknown)}")
@@ -108,6 +111,15 @@ class Config:
             "allow_persistent_choices", False)
         if not isinstance(self.allow_persistent_choices, bool):
             raise ConfigError("allow_persistent_choices must be a boolean")
+        # A deployment may require the bound shape: free-form
+        # (host-bound) requests, whose digest this service cannot
+        # recompute, are then refused at intake (PROTOCOL.md §2/§7).
+        # Default off — the free-form shape is a documented part of
+        # the HTTP binding (§5), and refusing it is a deployment's
+        # choice, not the protocol's default.
+        self.require_bound_action = raw.get("require_bound_action", False)
+        if not isinstance(self.require_bound_action, bool):
+            raise ConfigError("require_bound_action must be a boolean")
 
         def token_from(env_key):
             # An absent key means "not configured". A key that is
@@ -228,6 +240,30 @@ class ApprovalStore:
         self._lock = threading.Lock()
         self._requests: dict[str, dict] = {}
         self._evidence_path = Path(evidence_path) if evidence_path else None
+        # Hash-chain state for the evidence log (spec/evidence_chain.py).
+        # An existing log is verified in full before anything is
+        # appended to it: a service that cannot trust its own trail
+        # must not extend it. A broken or unchained log raises
+        # ChainError here, which build_server turns into a startup
+        # refusal — rotate the log instead.
+        self._evidence_lock = threading.Lock()
+        self._chain_seq = 0
+        self._chain_head = _chain.GENESIS
+        if self._evidence_path and self._evidence_path.is_file():
+            entries = []
+            text = self._evidence_path.read_text(encoding="utf-8")
+            for lineno, raw in enumerate(text.splitlines(), 1):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    entries.append(json.loads(raw))
+                except json.JSONDecodeError:
+                    raise _chain.ChainError(
+                        f"{self._evidence_path}:{lineno}: not valid JSON")
+            self._chain_head = _chain.verify_entries(
+                entries, source=str(self._evidence_path))
+            self._chain_seq = len(entries)
 
     def _tick(self) -> float:
         t = self._now()
@@ -239,25 +275,35 @@ class ApprovalStore:
     def _evidence(self, event: str, rec: dict, **extra) -> None:
         if not self._evidence_path:
             return
-        line = {
+        entry = {
             "ts": datetime.fromtimestamp(self._now(), timezone.utc).isoformat(),
             "event": event,
             "request_id": rec.get("request_id"),
             "action_digest": rec.get("action_digest"),
         }
-        line.update(extra)
-        try:
-            with open(self._evidence_path, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-        except OSError:
-            # Evidence write failure must not turn into an approval.
-            # Callers write evidence BEFORE mutating state, so a
-            # failure here leaves the store unchanged and surfaces as
-            # a fail-closed StoreError (PROTOCOL.md §6: ledger write
-            # failure -> no execution).
-            raise StoreError(500, "evidence write failed")
+        entry.update(extra)
+        # The chain link is computed and the head advanced only after
+        # the line is durably written; a failed write leaves both the
+        # store and the chain untouched. The dedicated lock keeps
+        # seq/head consistent for callers that write evidence outside
+        # the store lock (surface attach failures).
+        with self._evidence_lock:
+            line = _chain.chain_line(entry, self._chain_seq,
+                                     self._chain_head)
+            try:
+                with open(self._evidence_path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                # Evidence write failure must not turn into an approval.
+                # Callers write evidence BEFORE mutating state, so a
+                # failure here leaves the store unchanged and surfaces as
+                # a fail-closed StoreError (PROTOCOL.md §6: ledger write
+                # failure -> no execution).
+                raise StoreError(500, "evidence write failed")
+            self._chain_seq += 1
+            self._chain_head = line["chain"]
 
     # -- helpers -------------------------------------------------------
     def _expire_if_due(self, rec: dict) -> None:
@@ -498,24 +544,23 @@ class HttpQueueSurface:
             return 0, {}
 
     def attach(self, store: ApprovalStore, rec: dict) -> None:
-        action = rec.get("action") or {}
-        if action:
-            # Bindable shape: the approval material is the verified
-            # action itself (its digest was recomputed at intake),
-            # not the agent's free-text display.
-            summary = f"[{action.get('method', '')}/{action.get('name', '')}] " \
-                      f"digest {rec['action_digest'][:16]}…"
-            detail_obj = action
-        else:
-            # Free-form shape (PROTOCOL.md §7): the full text IS the
-            # approval material, shown as evidence, never as a binding.
-            # It is agent-authored, and labelled as such (PROTOCOL.md
-            # §8): no decision rule may consume it as fact.
+        # The approval material is rendered by the authority side
+        # from the verified action (render.py), never from the
+        # agent's free text as-is. For the free-form shape
+        # (PROTOCOL.md §7) the full text IS the material — rendered
+        # (and escaped) by the same renderer and labelled
+        # agent-authored (PROTOCOL.md §8): no decision rule may
+        # consume it as fact.
+        rendered = _render.render_material(rec)
+        summary = rendered["summary"]
+        if rendered["kind"] == "free-form":
             display = rec.get("display") or {}
-            summary = f"[agent-authored] {display.get('description') or display.get('command') or 'approval request'} " \
-                      f"digest {rec['action_digest'][:16]}…"
-            detail_obj = display
-        detail = json.dumps(detail_obj, ensure_ascii=False,
+            headline = (display.get("description")
+                        or display.get("command") or "approval request")
+            summary = (f"[agent-authored] "
+                       f"{_render.escape_text(str(headline))} "
+                       f"digest {rec['action_digest'][:16]}…")
+        detail = json.dumps(rendered, ensure_ascii=False,
                             indent=2, sort_keys=True)
         if len(detail) > 2000 or len(summary) > 300:
             # The queue's field limits are part of its API, but the
@@ -619,7 +664,13 @@ async function load(){
     }
     d.appendChild(h);
     d.innerHTML+='<pre></pre>';
-    d.querySelector('pre').textContent=JSON.stringify(it.action||it,null,2);
+    if(it.rendered && Array.isArray(it.rendered.fields)){
+      d.querySelector('pre').textContent=it.rendered.fields.map(
+        f=>f.label+': '+(typeof f.value==='string'?f.value:JSON.stringify(f.value))
+      ).join('\\n');
+    } else {
+      d.querySelector('pre').textContent=JSON.stringify(it.action||it,null,2);
+    }
     if(it.display && Object.keys(it.display).length){
       const p=document.createElement('p');
       p.textContent='Agent-authored text — evidence only, not verified, never approval input:';
@@ -798,6 +849,11 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                     "display_origin": "agent-authored"
                     if r.get("display") else None,
                     "binding": r.get("binding"),
+                    # Approval material rendered by the authority
+                    # side from the verified action (render.py),
+                    # with the escapable character classes escaped
+                    # (PROTOCOL.md §8).
+                    "rendered": _render.render_material(r),
                     "allowed_choices": r["allowed_choices"],
                     "deadline": r["deadline"],
                 } for r in store.pending()]
@@ -893,6 +949,14 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                             "pattern_key", "pattern_keys"):
                     if data.get(key) is not None:
                         display[key] = data[key]
+            if binding == "host" and config.require_bound_action:
+                # This deployment accepts only approvals it can
+                # verify against the frozen action itself.
+                return self._send(
+                    400, {"error": "free-form requests are refused by "
+                                   "this deployment "
+                                   "(require_bound_action): submit the "
+                                   "bound action shape"})
             fields = {
                 "request_id": request_id,
                 "action_id": str(data.get("action_id") or ""),
@@ -1002,7 +1066,14 @@ def build_server(config: Config, now_fn=time.time):
         except OSError as e:
             raise ConfigError(
                 f"evidence path is not writable: {config.evidence_path}: {e}")
-    store = ApprovalStore(evidence_path=config.evidence_path, now_fn=now_fn)
+    try:
+        store = ApprovalStore(evidence_path=config.evidence_path,
+                              now_fn=now_fn)
+    except _chain.ChainError as e:
+        # The existing evidence log does not verify (edited, broken,
+        # or written before chaining existed). Refuse to start:
+        # extending an untrusted trail would launder it.
+        raise ConfigError(f"evidence log does not verify: {e}")
     surface = build_surface(config)
     handler = make_handler(config, store, surface)
     if ":" in config.listen:

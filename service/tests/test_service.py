@@ -25,6 +25,7 @@ import server as svc  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "spec"))
 import jcs as _jcs  # noqa: E402
+import evidence_chain as _chain  # noqa: E402
 
 AGENT = "test-agent-token"
 OPERATOR = "test-operator-token"
@@ -818,6 +819,127 @@ class TestTokenlessGetGuard(unittest.TestCase):
         status, body = self.running.raw("GET", "/queue")
         self.assertEqual(status, 200)
         self.assertEqual(body, [])
+
+
+class TestRequireBoundAction(unittest.TestCase):
+    """require_bound_action=true refuses the free-form shape at
+    intake; the bound shape is unaffected. Default stays off."""
+
+    def setUp(self):
+        os.environ["SEKISHO_TEST_AGENT"] = AGENT
+        os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+
+    def test_free_form_refused_when_required(self):
+        running = RunningService(make_config(require_bound_action=True))
+        self.addCleanup(running.stop)
+        status, body = running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-ff",
+            "action_id": "act-ff",
+            "request_digest": "f" * 64,
+            "command": "rm -rf /tmp/example-scratch",
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=os.environ["SEKISHO_TEST_AGENT"])
+        self.assertEqual(status, 400)
+        self.assertIn("require_bound_action", body["error"])
+
+    def test_bound_shape_still_accepted(self):
+        running = RunningService(make_config(require_bound_action=True))
+        self.addCleanup(running.stop)
+        status, _ = running.create()
+        self.assertEqual(status, 202)
+
+    def test_free_form_accepted_by_default(self):
+        running = RunningService(make_config())
+        self.addCleanup(running.stop)
+        status, _ = running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-ff",
+            "action_id": "act-ff",
+            "request_digest": "f" * 64,
+            "command": "rm -rf /tmp/example-scratch",
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=os.environ["SEKISHO_TEST_AGENT"])
+        self.assertEqual(status, 202)
+
+    def test_non_bool_config_refused(self):
+        with self.assertRaises(svc.ConfigError):
+            make_config(require_bound_action="yes")
+
+
+class TestQueueRenderedMaterial(ServiceTestCase):
+    def test_queue_carries_authority_rendered_material(self):
+        self.running.create()
+        status, items = self.running.call(
+            "GET", "/queue", token=os.environ["SEKISHO_TEST_OPERATOR"])
+        self.assertEqual(status, 200)
+        rendered = items[0]["rendered"]
+        self.assertEqual(rendered["kind"], "action")
+        self.assertEqual(rendered["digest"], DIGEST)
+        labels = [f["label"] for f in rendered["fields"]]
+        self.assertIn("arguments.command", labels)
+
+
+class TestEvidenceChain(unittest.TestCase):
+    """Every evidence line is hash-chained (spec/evidence_chain.py);
+    a restarted service verifies the existing log before extending
+    it and refuses to start over a broken or unchained one."""
+
+    def setUp(self):
+        os.environ["SEKISHO_TEST_AGENT"] = AGENT
+        os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+        self.evidence_path = Path(tempfile.mkdtemp()) / "evidence.jsonl"
+
+    def config(self):
+        return make_config(evidence_path=str(self.evidence_path))
+
+    def lines(self):
+        return [json.loads(l) for l in
+                self.evidence_path.read_text(encoding="utf-8").splitlines()]
+
+    def test_written_lines_form_a_verifiable_chain(self):
+        running = RunningService(self.config())
+        self.addCleanup(running.stop)
+        running.create()
+        running.call("POST", "/v1/approval-requests/req-1/decision",
+                     {"action_digest": DIGEST, "choice": "once",
+                      "decided_by": "keeper"},
+                     token=os.environ["SEKISHO_TEST_OPERATOR"])
+        lines = self.lines()
+        self.assertEqual([l["seq"] for l in lines], [0, 1])
+        self.assertEqual(lines[0]["prev"], _chain.GENESIS)
+        head = _chain.verify_entries(lines)
+        self.assertEqual(head, lines[-1]["chain"])
+
+    def test_restart_continues_the_chain(self):
+        first = RunningService(self.config())
+        first.create()
+        first.stop()
+        second = RunningService(self.config())
+        self.addCleanup(second.stop)
+        second.create(request_id="req-2")
+        lines = self.lines()
+        self.assertEqual([l["seq"] for l in lines], [0, 1])
+        _chain.verify_entries(lines)  # raises on a broken chain
+
+    def test_edited_log_refuses_to_start(self):
+        running = RunningService(self.config())
+        running.create()
+        running.stop()
+        lines = self.lines()
+        lines[0]["event"] = "decided"  # rewrite history
+        self.evidence_path.write_text(
+            "".join(json.dumps(l) + "\n" for l in lines), encoding="utf-8")
+        with self.assertRaises(svc.ConfigError):
+            svc.build_server(self.config())
+
+    def test_unchained_legacy_log_refuses_to_start(self):
+        # A log written before chaining existed is not silently
+        # adopted as verifiable: rotate it, do not extend it.
+        self.evidence_path.write_text(json.dumps({
+            "ts": "2026-01-05T10:00:00+00:00", "event": "requested",
+            "request_id": "req-old", "action_digest": DIGEST}) + "\n",
+            encoding="utf-8")
+        with self.assertRaises(svc.ConfigError):
+            svc.build_server(self.config())
 
 
 if __name__ == "__main__":
