@@ -7,13 +7,28 @@ dependencies.
 It holds pending approval requests, routes them to a pluggable
 decision surface, and enforces the protocol's binding rules:
 
+- for a request that carries the frozen action, the service
+  **recomputes the digest itself** (spec/jcs.py) and refuses a
+  mismatch — an approval is only ever issued against a digest this
+  service verified against the action the keeper is shown. A
+  free-form request (no action object; the Hermes binding shape) is
+  accepted as *evidence-grade* instead: its digest is the host's own
+  and cannot be recomputed here, so the record is marked
+  `binding: "host"` and the full text is the approval material
+  (PROTOCOL.md §7);
 - a decision is bound to `(request_id, action_digest)` and can be
   recorded **exactly once**;
-- an approval can be **consumed exactly once**, before the effect;
-- no decision by the deadline → **expired** → the effect does not run;
-- every state change is appended to an evidence JSONL;
+- an approval can be **consumed exactly once**, before the effect
+  and before the deadline; a denial cannot be consumed at all;
+- no decision by the deadline → **expired** → the gate withholds
+  approval (a cooperating client does not run the effect);
+- every state change is written to the evidence JSONL *before* the
+  state change takes effect, flushed and fsynced — if the write
+  fails, the change does not happen;
 - configuration errors are fatal — the service refuses to start
-  rather than run degraded.
+  rather than run degraded. That includes a credential the config
+  names but the environment cannot supply (unset or empty): a named
+  credential is never a silent downgrade to unauthenticated.
 
 ## Run
 
@@ -44,15 +59,19 @@ able to answer itself.
 Tokenless operation is an explicit opt-in (`"allow_unauthenticated":
 true`) and is accepted only on a loopback bind. Loopback reachability
 is not caller authentication: in that mode anyone on the host can ask
-*and* answer, so it is for local evaluation only.
+*and* answer, so it is for local evaluation only. Two guards reduce
+the browser exposure in this mode — POSTs must carry the JSON
+content type (a web page's cross-origin "simple" request cannot),
+and the `Host` header must be a loopback literal (a DNS-rebinding
+name cannot) — but they are exposure reduction, not authentication.
 
 ## Decision surfaces
 
 | `surface.kind` | Behaviour |
 | --- | --- |
 | `local` | Decisions via this service's operator API / web queue (bundled default). |
-| `http-queue` | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`, optional key from `key_env`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Point this at a chat, watch, or phone approval queue you already run. |
-| `none` | No surface: every request expires undecided. Demonstrates fail-closed. |
+| `http-queue` | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`, optional key from `key_env`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Point this at a chat, watch, or phone approval queue you already run. The client is hardened like the protocol asks of any client: `https` is required outside loopback, redirects and environment proxies are refused (the key never travels to a redirect target), responses are size-capped, and a `key_env` that cannot be resolved is a startup error. Decisions arrive only by folding the queue's answers — the operator API refuses decisions in this mode. |
+| `none` | No surface: every request expires undecided, and the operator API refuses decisions. Demonstrates fail-closed. |
 
 To plug in another surface, implement the two-method interface
 (`attach` / `poll`) in `server.py` — see `HttpQueueSurface` for the
@@ -71,6 +90,15 @@ folding pattern, including the unmappable-decision → expired rule.
 - The service does not authenticate *who* the operator is beyond
   possession of the operator token; `decided_by` is a self-declared
   string, logged with control characters stripped and length capped.
+- The evidence log is append-mode, **not tamper-evident**: no hash
+  chain, no external anchor. It is evidence only while it lives
+  outside the agent's reach; tamper evidence is the canonical
+  ledger's job (mothership), not this minimal store's.
+- The service renders the keeper's approval material as data; it
+  performs no confusable/bidi escaping of its own. PROTOCOL.md §8's
+  rendering rules are requirements on the authority's display layer
+  — a deployment whose surface renders agent text must apply them
+  there.
 
 ## Tests
 
@@ -78,9 +106,17 @@ folding pattern, including the unmappable-decision → expired rule.
 python3 -m unittest discover -s service/tests -v
 ```
 
-19 tests: happy paths (approve/deny/idempotent retry), the fail-closed
-set (expiry, digest mismatch, double decision, double consume,
-consume-before-decision, decision without the operator credential,
-choice outside the allowed set), configuration errors refusing to
-start, and the http-queue surface folding an external `allow` to
-`once` (and degrading to expiry when the queue is unreachable).
+47 tests: happy paths (approve/deny/idempotent retry), the
+fail-closed set (expiry, digest mismatch — including a submitted
+digest that does not match the submitted action — double decision,
+double consume, consume-before-decision, consume-after-deadline,
+consume of a denial, decision without the operator credential,
+choice outside the allowed set, idempotent retry with different
+parameters), malformed requests answered with 400/401 rather than a
+dropped connection, the `none` surface refusing operator decisions,
+tokenless mode and its browser guards, configuration errors refusing
+to start (including named-but-unresolvable credentials, identical
+agent/operator tokens, and an unwritable evidence path), the
+free-form (host-bound) request shape, and the http-queue surface
+folding an external `allow` to `once` and a `deny` to `deny` (and
+degrading to expiry when the queue is unreachable).

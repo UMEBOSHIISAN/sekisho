@@ -23,10 +23,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server as svc  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "spec"))
+import jcs as _jcs  # noqa: E402
+
 AGENT = "test-agent-token"
 OPERATOR = "test-operator-token"
-DIGEST = "a" * 64
-DIGEST2 = "b" * 64
+ACTION = {"method": "shell", "name": "execute",
+          "arguments": {"command": "rm -rf /tmp/example-scratch"}}
+DIGEST = _jcs.action_digest(ACTION)
+ACTION2 = {"method": "shell", "name": "execute",
+           "arguments": {"command": "rm -rf /tmp/other-scratch"}}
+DIGEST2 = _jcs.action_digest(ACTION2)
 
 
 def make_config(**overrides):
@@ -36,11 +43,11 @@ def make_config(**overrides):
         "agent_token_env": "SEKISHO_TEST_AGENT",
         "operator_token_env": "SEKISHO_TEST_OPERATOR",
         "surface": {"kind": "local"},
-        "evidence_path": None,
+        # Tests always write evidence to a throwaway path — never the
+        # default evidence.jsonl in the working directory.
+        "evidence_path": str(Path(tempfile.mkdtemp()) / "evidence.jsonl"),
     }
     raw.update(overrides)
-    if raw["evidence_path"] is None:
-        raw.pop("evidence_path")
     return svc.Config(raw)
 
 
@@ -74,13 +81,29 @@ class RunningService:
             except json.JSONDecodeError:
                 return e.code, {}
 
+    def raw(self, method, path, raw_body=None, headers=None):
+        """Low-level call for malformed bodies / unusual headers,
+        where the outcome of interest includes 'the connection was
+        answered at all' (a dropped connection raises here)."""
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(method, path, body=raw_body, headers=headers or {})
+            resp = conn.getresponse()
+            raw = resp.read().decode()
+            try:
+                return resp.status, json.loads(raw or "{}")
+            except json.JSONDecodeError:
+                return resp.status, {}
+        finally:
+            conn.close()
+
     def create(self, digest=DIGEST, request_id="req-1", choices=("once", "deny"),
                timeout=300):
         return self.call("POST", "/v1/approval-requests", {
             "schema_version": 1, "request_id": request_id,
             "action_id": "act-1", "action_digest": digest,
-            "action": {"method": "shell", "name": "execute",
-                       "arguments": {"command": "rm -rf /tmp/example-scratch"}},
+            "action": ACTION,
             "display": {"command": "rm -rf /tmp/example-scratch"},
             "allowed_choices": list(choices), "timeout_seconds": timeout,
             "surface": "cli",
@@ -344,6 +367,281 @@ class TestHttpQueueSurface(unittest.TestCase):
         status, body = running.call("GET", "/v1/approval-requests/req-1",
                                     token=AGENT)
         self.assertEqual(body["status"], "expired")
+
+    def test_queue_deny_folds_to_deny(self):
+        queue = StubQueue(decision="deny")
+        self.addCleanup(queue.stop)
+        config = make_config(surface={
+            "kind": "http-queue",
+            "base_url": f"http://127.0.0.1:{queue.port}", "tool": "test"})
+        running = RunningService(config)
+        self.addCleanup(running.stop)
+        status, _ = running.create()
+        self.assertEqual(status, 202)
+        status, body = running.call("GET", "/v1/approval-requests/req-1",
+                                    token=AGENT)
+        self.assertEqual(body["status"], "decided")
+        self.assertEqual(body["choice"], "deny")
+
+    def test_operator_api_cannot_decide_under_http_queue(self):
+        queue = StubQueue(decision="allow")
+        self.addCleanup(queue.stop)
+        config = make_config(surface={
+            "kind": "http-queue",
+            "base_url": f"http://127.0.0.1:{queue.port}", "tool": "test"})
+        running = RunningService(config)
+        self.addCleanup(running.stop)
+        running.create()
+        status, _ = running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "deny"}, token=OPERATOR)
+        self.assertEqual(status, 409)
+
+
+class TestDigestBinding(ServiceTestCase):
+    def test_digest_must_match_the_action(self):
+        # A digest of a DIFFERENT action than the one submitted.
+        status, _ = self.running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-tampered",
+            "action_id": "act-1", "action_digest": DIGEST2,
+            "action": ACTION,
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=AGENT)
+        self.assertEqual(status, 400)
+
+    def test_bindable_request_without_action_rejected(self):
+        status, _ = self.running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-noaction",
+            "action_digest": DIGEST,
+            "allowed_choices": ["once"], "timeout_seconds": 60}, token=AGENT)
+        self.assertEqual(status, 400)
+
+    def test_freeform_request_is_host_bound_not_action_bound(self):
+        status, body = self.running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-free",
+            "request_digest": DIGEST,
+            "command": "rm -rf /tmp/example-scratch",
+            "description": "delete the scratch dir",
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=AGENT)
+        self.assertEqual(status, 202)
+        self.assertEqual(body["binding"], "host")
+        status, body = self.running.call(
+            "POST", "/v1/approval-requests/req-free/decision",
+            {"request_digest": DIGEST, "choice": "once",
+             "decided_by": "keeper"}, token=OPERATOR)
+        self.assertEqual(status, 200)
+        status, body = self.running.call(
+            "POST", "/v1/approval-requests/req-free/consume",
+            {"request_digest": DIGEST}, token=AGENT)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "consumed")
+
+
+class TestConsumeRules(ServiceTestCase):
+    def test_consume_after_deadline_rejected(self):
+        self.running.create(timeout=300)
+        self.running.call("POST", "/v1/approval-requests/req-1/decision",
+                          {"action_digest": DIGEST, "choice": "once"},
+                          token=OPERATOR)
+        self.running.clock[0] += 301  # past the deadline AFTER deciding
+        status, _ = self.running.call(
+            "POST", "/v1/approval-requests/req-1/consume",
+            {"action_digest": DIGEST}, token=AGENT)
+        self.assertEqual(status, 409)
+        # The decision itself remains a fact.
+        status, body = self.running.call(
+            "GET", "/v1/approval-requests/req-1", token=AGENT)
+        self.assertEqual(body["status"], "decided")
+
+    def test_consume_of_denied_decision_rejected(self):
+        self.running.create()
+        self.running.call("POST", "/v1/approval-requests/req-1/decision",
+                          {"action_digest": DIGEST, "choice": "deny"},
+                          token=OPERATOR)
+        status, _ = self.running.call(
+            "POST", "/v1/approval-requests/req-1/consume",
+            {"action_digest": DIGEST}, token=AGENT)
+        self.assertEqual(status, 409)
+
+    def test_idempotent_retry_with_different_parameters_conflicts(self):
+        self.running.create(choices=("once", "deny"))
+        status, _ = self.running.create(choices=("once",))
+        self.assertEqual(status, 409)
+
+    def test_decided_by_is_cleaned(self):
+        self.running.create()
+        status, body = self.running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "once",
+             "decided_by": "\nhttp-queue"}, token=OPERATOR)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["decided_by"], "http-queue")
+
+    def test_unknown_request_id_echoes_id(self):
+        status, body = self.running.call(
+            "GET", "/v1/approval-requests/nope", token=AGENT)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["request_id"], "nope")
+        self.assertEqual(body["status"], "expired")
+
+
+class TestNoneSurface(unittest.TestCase):
+    def setUp(self):
+        os.environ["SEKISHO_TEST_AGENT"] = AGENT
+        os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+        self.running = RunningService(make_config(surface={"kind": "none"}))
+        self.addCleanup(self.running.stop)
+
+    def test_operator_api_cannot_decide_under_none(self):
+        status, _ = self.running.create()
+        self.assertEqual(status, 202)
+        status, _ = self.running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "once"}, token=OPERATOR)
+        self.assertEqual(status, 409)
+
+    def test_requests_expire_undecided_under_none(self):
+        self.running.create(timeout=300)
+        self.running.clock[0] += 301
+        status, body = self.running.call(
+            "GET", "/v1/approval-requests/req-1", token=AGENT)
+        self.assertEqual(body["status"], "expired")
+
+
+class TestMalformedRequests(ServiceTestCase):
+    def _post_raw(self, raw, ctype="application/json", token=AGENT):
+        return self.running.raw(
+            "POST", "/v1/approval-requests", raw_body=raw,
+            headers={"Content-Type": ctype,
+                     "Authorization": f"Bearer {token}"})
+
+    def test_non_object_body_gets_400(self):
+        status, _ = self._post_raw("[]")
+        self.assertEqual(status, 400)
+
+    def test_unhashable_choice_element_gets_400(self):
+        status, _ = self._post_raw(json.dumps({
+            "schema_version": 1, "request_id": "req-x",
+            "action_digest": DIGEST, "action": ACTION,
+            "allowed_choices": [{}], "timeout_seconds": 60}))
+        self.assertEqual(status, 400)
+
+    def test_huge_timeout_gets_400(self):
+        status, _ = self._post_raw(
+            '{"schema_version": 1, "request_id": "req-x",'
+            f' "action_digest": "{DIGEST}",'
+            ' "allowed_choices": ["once"], "timeout_seconds": 1e999}')
+        self.assertEqual(status, 400)
+
+    def test_boolean_schema_version_gets_400(self):
+        status, _ = self._post_raw(json.dumps({
+            "schema_version": True, "request_id": "req-x",
+            "action_digest": DIGEST, "action": ACTION,
+            "allowed_choices": ["once"], "timeout_seconds": 60}))
+        self.assertEqual(status, 400)
+
+    def test_unknown_field_gets_400(self):
+        status, _ = self._post_raw(json.dumps({
+            "schema_version": 1, "request_id": "req-x",
+            "action_digest": DIGEST, "action": ACTION,
+            "allowed_choices": ["once"], "timeout_seconds": 60,
+            "bogus": 1}))
+        self.assertEqual(status, 400)
+
+    def test_non_ascii_authorization_gets_401_not_a_dropped_connection(self):
+        status, _ = self.running.raw(
+            "POST", "/v1/approval-requests", raw_body="{}",
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer café"})
+        self.assertEqual(status, 401)
+
+
+class TestTokenlessMode(unittest.TestCase):
+    def setUp(self):
+        self.running = RunningService(svc.Config({
+            "listen": "127.0.0.1", "port": 0,
+            "allow_unauthenticated": True,
+            "surface": {"kind": "local"},
+            "evidence_path": str(Path(tempfile.mkdtemp()) / "evidence.jsonl"),
+        }))
+        self.addCleanup(self.running.stop)
+
+    def _body(self):
+        return json.dumps({
+            "schema_version": 1, "request_id": "req-t",
+            "action_digest": DIGEST, "action": ACTION,
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300})
+
+    def test_tokenless_create_works_on_loopback(self):
+        status, _ = self.running.raw(
+            "POST", "/v1/approval-requests", raw_body=self._body(),
+            headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 202)
+
+    def test_simple_request_content_type_rejected(self):
+        # A cross-origin "simple" request from a web page uses
+        # text/plain and no preflight; it must not reach the service.
+        status, _ = self.running.raw(
+            "POST", "/v1/approval-requests", raw_body=self._body(),
+            headers={"Content-Type": "text/plain"})
+        self.assertEqual(status, 400)
+
+    def test_non_loopback_host_rejected(self):
+        status, _ = self.running.raw(
+            "POST", "/v1/approval-requests", raw_body=self._body(),
+            headers={"Content-Type": "application/json",
+                     "Host": "evil.example"})
+        self.assertEqual(status, 403)
+
+
+class TestMoreConfigErrors(unittest.TestCase):
+    def setUp(self):
+        os.environ["SEKISHO_TEST_AGENT"] = AGENT
+        os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+
+    def test_named_but_empty_agent_env_refused(self):
+        os.environ["SEKISHO_TEST_AGENT"] = ""
+        try:
+            with self.assertRaises(svc.ConfigError):
+                make_config()
+        finally:
+            os.environ["SEKISHO_TEST_AGENT"] = AGENT
+
+    def test_equal_agent_operator_tokens_refused(self):
+        os.environ["SEKISHO_TEST_OPERATOR"] = AGENT
+        try:
+            with self.assertRaises(svc.ConfigError):
+                make_config()
+        finally:
+            os.environ["SEKISHO_TEST_OPERATOR"] = OPERATOR
+
+    def test_evidence_path_empty_refused(self):
+        with self.assertRaises(svc.ConfigError):
+            make_config(evidence_path="")
+
+    def test_evidence_path_wrong_type_refused(self):
+        with self.assertRaises(svc.ConfigError):
+            make_config(evidence_path=5)
+
+    def test_unwritable_evidence_path_refused_at_build(self):
+        config = make_config(
+            evidence_path="/nonexistent-dir-xyz/evidence.jsonl")
+        with self.assertRaises(svc.ConfigError):
+            svc.build_server(config)
+
+    def test_http_queue_cleartext_non_loopback_refused(self):
+        with self.assertRaises(svc.ConfigError):
+            make_config(surface={"kind": "http-queue",
+                                 "base_url": "http://example.com"})
+
+    def test_http_queue_key_env_unset_refused_at_build(self):
+        os.environ.pop("SEKISHO_TEST_QUEUE_KEY", None)
+        config = make_config(surface={
+            "kind": "http-queue", "base_url": "http://127.0.0.1:1",
+            "key_env": "SEKISHO_TEST_QUEUE_KEY"})
+        with self.assertRaises(svc.ConfigError):
+            svc.build_server(config)
 
 
 if __name__ == "__main__":

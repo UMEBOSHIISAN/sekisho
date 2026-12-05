@@ -6,7 +6,9 @@ pending approval requests, routes them to a pluggable *decision
 surface*, folds decisions back, and enforces the protocol's binding
 rules: a decision is bound to (request_id, action_digest), can be
 recorded exactly once, can be consumed exactly once, and expires
-fail-closed. Every state change is appended to an evidence JSONL.
+fail-closed. Every state change is written to an evidence JSONL
+before it takes effect. For requests carrying the frozen action, the
+service recomputes the digest itself and refuses a mismatch.
 
 Decision surfaces (config key "surface"):
   - "local"      — decisions are entered through this service's own
@@ -40,14 +42,19 @@ import hmac
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spec"))
+import jcs as _jcs  # noqa: E402  (the reference action-digest implementation)
 
 KNOWN_CHOICES = {"once", "session", "always", "deny"}
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -79,24 +86,43 @@ class Config:
         if unknown:
             raise ConfigError(f"unknown config keys: {sorted(unknown)}")
         self.listen = raw.get("listen", "127.0.0.1")
+        if not isinstance(self.listen, str) or not self.listen:
+            raise ConfigError("listen must be a non-empty string")
         self.port = raw.get("port", 8931)
-        if not isinstance(self.port, int) or not (0 <= self.port <= 65535):
+        if (isinstance(self.port, bool) or not isinstance(self.port, int)
+                or not (0 <= self.port <= 65535)):
             raise ConfigError("port must be an integer in 0..65535 "
                               "(0 = ephemeral, for tests)")
         self.allow_unauthenticated = raw.get("allow_unauthenticated", False)
         if not isinstance(self.allow_unauthenticated, bool):
             raise ConfigError("allow_unauthenticated must be a boolean")
 
-        def token_from(env_key, label):
-            env_name = raw.get(env_key)
-            if env_name is None:
+        def token_from(env_key):
+            # An absent key means "not configured". A key that is
+            # present names a credential the deployment intends to use:
+            # if that variable is unset or empty, the credential cannot
+            # be obtained, which is a configuration error — never a
+            # silent downgrade to unauthenticated operation
+            # (PROTOCOL.md §6).
+            if env_key not in raw:
                 return ""
+            env_name = raw.get(env_key)
             if not isinstance(env_name, str) or not env_name:
                 raise ConfigError(f"{env_key} must name an environment variable")
-            return os.environ.get(env_name, "").strip()
+            value = os.environ.get(env_name, "").strip()
+            if not value:
+                raise ConfigError(
+                    f"{env_key} names environment variable {env_name}, "
+                    "which is unset or empty: a configured credential "
+                    "that cannot be obtained is a configuration error")
+            return value
 
-        self.agent_token = token_from("agent_token_env", "agent")
-        self.operator_token = token_from("operator_token_env", "operator")
+        self.agent_token = token_from("agent_token_env")
+        self.operator_token = token_from("operator_token_env")
+        if self.agent_token and self.agent_token == self.operator_token:
+            raise ConfigError(
+                "agent and operator tokens are identical: an agent that "
+                "can ask must never be able to answer itself")
 
         loopback = self.listen in ("127.0.0.1", "::1", "localhost")
         if self.allow_unauthenticated:
@@ -125,6 +151,17 @@ class Config:
             base = surface.get("base_url", "")
             if not isinstance(base, str) or not base.startswith(("http://", "https://")):
                 raise ConfigError("surface http-queue requires an http(s) base_url")
+            host = (urllib.parse.urlparse(base).hostname or "").lower()
+            if not base.startswith("https://") and host not in (
+                    "127.0.0.1", "::1", "localhost"):
+                raise ConfigError(
+                    "surface http-queue base_url must be https outside "
+                    "loopback (the queue key travels with the requests)")
+            if "key_env" in surface and (
+                    not isinstance(surface["key_env"], str)
+                    or not surface["key_env"]):
+                raise ConfigError(
+                    "surface http-queue key_env must name an environment variable")
             extra = set(surface) - {"kind", "base_url", "key_env", "tool"}
             if extra:
                 raise ConfigError(f"unknown http-queue surface keys: {sorted(extra)}")
@@ -135,6 +172,12 @@ class Config:
         else:
             raise ConfigError(f"unknown surface kind: {kind!r}")
 
+        if "evidence_path" in raw and (
+                not isinstance(raw["evidence_path"], str)
+                or not raw["evidence_path"]):
+            raise ConfigError(
+                "evidence_path must be a non-empty string: evidence "
+                "cannot be silently disabled by configuration")
         self.evidence_path = raw.get("evidence_path", "evidence.jsonl")
 
 
@@ -168,9 +211,17 @@ class ApprovalStore:
 
     def __init__(self, evidence_path=None, now_fn=time.time):
         self._now = now_fn
+        self._seen = 0.0  # high-water mark: a backward clock step must
+        # never lengthen a deadline, so all comparisons use _tick()
         self._lock = threading.Lock()
         self._requests: dict[str, dict] = {}
         self._evidence_path = Path(evidence_path) if evidence_path else None
+
+    def _tick(self) -> float:
+        t = self._now()
+        if t > self._seen:
+            self._seen = t
+        return self._seen
 
     # -- evidence ------------------------------------------------------
     def _evidence(self, event: str, rec: dict, **extra) -> None:
@@ -186,19 +237,22 @@ class ApprovalStore:
         try:
             with open(self._evidence_path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
         except OSError:
-            # Evidence write failure must not turn into an approval;
-            # callers treat store errors as fail-closed. The decision
-            # path checks durability separately in a full deployment
-            # (mothership); here we surface it as an exception.
+            # Evidence write failure must not turn into an approval.
+            # Callers write evidence BEFORE mutating state, so a
+            # failure here leaves the store unchanged and surfaces as
+            # a fail-closed StoreError (PROTOCOL.md §6: ledger write
+            # failure -> no execution).
             raise StoreError(500, "evidence write failed")
 
     # -- helpers -------------------------------------------------------
     def _expire_if_due(self, rec: dict) -> None:
         if (not rec.get("decision") and not rec.get("expired")
-                and self._now() > rec["deadline"]):
-            rec["expired"] = True
+                and self._tick() > rec["deadline"]):
             self._evidence("expired", rec)
+            rec["expired"] = True
 
     def status_of(self, rec: dict) -> str:
         if rec.get("decision"):
@@ -211,14 +265,22 @@ class ApprovalStore:
         with self._lock:
             rec = self._requests.get(request_id)
             if rec is not None:
-                self._expire_if_due(rec)
+                try:
+                    self._expire_if_due(rec)
+                except StoreError:
+                    pass  # a read must not fail because the expiry
+                    # evidence write did; the next decide/consume hits
+                    # the same write and fails closed there
             return rec
 
     def pending(self):
         with self._lock:
             out = []
             for rec in self._requests.values():
-                self._expire_if_due(rec)
+                try:
+                    self._expire_if_due(rec)
+                except StoreError:
+                    pass  # as in get(): reads degrade, writes fail closed
                 if self.status_of(rec) == "pending":
                     out.append(rec)
             return out
@@ -231,19 +293,32 @@ class ApprovalStore:
         False). Same request_id + different digest -> 409 conflict.
         """
         with self._lock:
+            now = self._tick()
+            # Evict long-dead undecided records so the in-memory store
+            # does not grow without bound. Decided records are kept:
+            # their state is the audit trail for status reads.
+            stale = [rid for rid, r in self._requests.items()
+                     if not r.get("decision") and r.get("expired")
+                     and now > r["deadline"] + 3600]
+            for rid in stale:
+                del self._requests[rid]
             existing = self._requests.get(fields["request_id"])
             if existing is not None:
                 if existing["action_digest"] != fields["action_digest"]:
                     raise StoreError(409, "request id bound to another digest")
+                if (existing["allowed_choices"] != fields["allowed_choices"]
+                        or existing["timeout_seconds"]
+                        != fields["timeout_seconds"]):
+                    raise StoreError(
+                        409, "request id reused with different parameters")
                 return existing, False
-            now = self._now()
             rec = dict(fields)
             rec.update({"created_at": now,
                         "deadline": now + fields["timeout_seconds"],
                         "decision": None, "expired": False, "consumed": False,
                         "surface_ref": None})
-            self._requests[rec["request_id"]] = rec
             self._evidence("requested", rec)
+            self._requests[rec["request_id"]] = rec
             return rec, True
 
     def decide(self, request_id: str, digest: str, choice: str, decided_by: str):
@@ -262,14 +337,15 @@ class ApprovalStore:
                 raise StoreError(409, "already consumed")
             if choice not in rec["allowed_choices"]:
                 raise StoreError(400, "choice not in allowed_choices")
-            rec["decision"] = {
+            decision = {
                 "choice": choice,
                 "decided_by": _clean_decided_by(decided_by),
                 "decided_at": datetime.fromtimestamp(
                     self._now(), timezone.utc).isoformat(),
             }
             self._evidence("decided", rec, choice=choice,
-                           decided_by=rec["decision"]["decided_by"])
+                           decided_by=decision["decided_by"])
+            rec["decision"] = decision
             return rec
 
     def consume(self, request_id: str, digest: str):
@@ -285,15 +361,24 @@ class ApprovalStore:
                 raise StoreError(409, "already consumed")
             if not rec.get("decision"):
                 raise StoreError(409, "no decision to consume")
-            rec["consumed"] = True
+            if rec["decision"]["choice"] == "deny":
+                raise StoreError(
+                    409, "decision is a denial; there is no approval "
+                         "to consume")
+            if self._tick() > rec["deadline"]:
+                raise StoreError(
+                    409, "approval expired before consumption "
+                         "(PROTOCOL.md §3: consume requires a decided "
+                         "and unexpired approval)")
             self._evidence("consumed", rec, choice=rec["decision"]["choice"])
+            rec["consumed"] = True
             return rec
 
     def mark_expired(self, rec: dict, reason: str) -> None:
         with self._lock:
             if not rec.get("decision") and not rec.get("expired"):
-                rec["expired"] = True
                 self._evidence("expired", rec, reason=reason)
+                rec["expired"] = True
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +407,24 @@ class NoneSurface:
         pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects: the configured queue origin is the only
+    trusted one, and the queue key must never be carried to a redirect
+    target (PROTOCOL.md §5's client-hardening rules, applied to this
+    client too)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# No environment proxies either: a queue call must go to the
+# configured origin directly, loopback or not.
+_QUEUE_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirect())
+_MAX_QUEUE_RESPONSE = 65536
+_QUEUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
 class HttpQueueSurface:
     """Fold an external queue's allow|deny back into protocol choices.
 
@@ -347,12 +450,22 @@ class HttpQueueSurface:
             req.add_header("Content-Type", "application/json")
         if self.key:
             req.add_header("X-Key", self.key)
+
+        def _parse(raw):
+            if len(raw) > _MAX_QUEUE_RESPONSE:
+                return {}
+            try:
+                parsed = json.loads(raw.decode() or "{}")
+            except (ValueError, UnicodeDecodeError):
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status, json.loads(resp.read().decode() or "{}")
+            with _QUEUE_OPENER.open(req, timeout=5) as resp:
+                return resp.status, _parse(resp.read(_MAX_QUEUE_RESPONSE + 1))
         except urllib.error.HTTPError as exc:
             try:
-                return exc.code, json.loads(exc.read().decode() or "{}")
+                return exc.code, _parse(exc.read(_MAX_QUEUE_RESPONSE + 1))
             except Exception:
                 return exc.code, {}
         except (urllib.error.URLError, OSError, TimeoutError):
@@ -360,18 +473,31 @@ class HttpQueueSurface:
 
     def attach(self, store: ApprovalStore, rec: dict) -> None:
         action = rec.get("action") or {}
-        summary = f"[{action.get('method', '')}/{action.get('name', '')}] " \
-                  f"digest {rec['action_digest'][:16]}…"
-        detail = json.dumps(rec.get("display") or {}, ensure_ascii=False,
+        if action:
+            # Bindable shape: the approval material is the verified
+            # action itself (its digest was recomputed at intake),
+            # not the agent's free-text display.
+            summary = f"[{action.get('method', '')}/{action.get('name', '')}] " \
+                      f"digest {rec['action_digest'][:16]}…"
+            detail_obj = action
+        else:
+            # Free-form shape (PROTOCOL.md §7): the full text IS the
+            # approval material, shown as evidence, never as a binding.
+            display = rec.get("display") or {}
+            summary = f"{display.get('description') or display.get('command') or 'approval request'} " \
+                      f"digest {rec['action_digest'][:16]}…"
+            detail_obj = display
+        detail = json.dumps(detail_obj, ensure_ascii=False,
                             indent=2, sort_keys=True)
         ttl = int(max(30, min(rec["timeout_seconds"], 900)))
         status, payload = self._call("POST", "/approvals", {
             "tool": self.tool, "summary": summary[:300],
             "detail": detail[:2000], "ttl": ttl,
         })
-        if status == 200 and payload.get("id"):
-            rec["surface_ref"] = payload["id"]
-            store._evidence("surface_attached", rec, surface_ref=payload["id"])
+        qid = payload.get("id")
+        if status == 200 and isinstance(qid, str) and _QUEUE_ID_RE.match(qid):
+            rec["surface_ref"] = qid
+            store._evidence("surface_attached", rec, surface_ref=qid)
         else:
             store._evidence("surface_attach_failed", rec, http_status=status)
 
@@ -416,6 +542,11 @@ def build_surface(config: Config):
     key_env = config.surface.get("key_env")
     if key_env:
         key = os.environ.get(key_env, "").strip()
+        if not key:
+            raise ConfigError(
+                f"surface key_env names environment variable {key_env}, "
+                "which is unset or empty: a configured credential that "
+                "cannot be obtained is a configuration error")
     return HttpQueueSurface(config.surface["base_url"], key=key,
                             tool=config.surface.get("tool", "sekisho"))
 
@@ -438,6 +569,7 @@ async function load(){
   const r=await fetch('/queue',{headers:{'Authorization':'Bearer '+tok}});
   const items=await r.json();
   const el=document.getElementById('list'); el.innerHTML='';
+  if(!Array.isArray(items)){el.textContent='Could not load the queue — check the operator token.';return;}
   if(!items.length){el.textContent='No pending requests.';return;}
   for(const it of items){
     const d=document.createElement('div');
@@ -464,6 +596,12 @@ def make_handler(config: Config, store: ApprovalStore, surface):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def setup(self):
+            super().setup()
+            # A stalled body read must not pin a handler thread
+            # forever; a timeout drops the connection, fail-closed.
+            self.connection.settimeout(30)
+
         def log_message(self, fmt, *args):
             pass
 
@@ -481,7 +619,11 @@ def make_handler(config: Config, store: ApprovalStore, surface):
             if not token:
                 return False
             header = self.headers.get("Authorization") or ""
-            return hmac.compare_digest(header, f"Bearer {token}")
+            # Compare as bytes: a non-ASCII Authorization header must
+            # be a clean mismatch (401), not a TypeError that drops
+            # the connection without any response.
+            return hmac.compare_digest(header.encode("utf-8", "replace"),
+                                       f"Bearer {token}".encode("utf-8"))
 
         def _agent_ok(self):
             # If no agent token is configured, config validation has
@@ -504,14 +646,59 @@ def make_handler(config: Config, store: ApprovalStore, surface):
             except Exception:
                 return None
 
+        def _unauthorized(self):
+            # The request body was not read; do not let a following
+            # request on this keep-alive connection be parsed out of
+            # its remains.
+            self.close_connection = True
+            return self._send(401, {"error": "unauthorized"})
+
+        def _host_ok(self):
+            # In tokenless mode the only thing standing between the
+            # service and the keeper's own browser is the shape of the
+            # request: require a loopback Host literal so a page the
+            # keeper visits cannot address the service under a
+            # rebound DNS name. (Still not authentication — see the
+            # module docstring.)
+            host = (self.headers.get("Host") or "").strip()
+            if host.startswith("["):
+                host = host[1:].split("]", 1)[0]
+            else:
+                host = host.split(":", 1)[0]
+            return host.lower() in ("127.0.0.1", "::1", "localhost")
+
+        def _post_guards(self):
+            """Checks that run before any POST route. Returns an error
+            response tuple or None."""
+            if config.allow_unauthenticated and not self._host_ok():
+                return 403, {"error": "tokenless mode requires a loopback Host"}
+            ctype = (self.headers.get("Content-Type") or "")
+            if ctype.split(";")[0].strip().lower() != "application/json":
+                # Requiring the JSON content type also means a web
+                # page cannot reach the service with a CORS-"simple"
+                # cross-origin POST (text/plain, no preflight).
+                return 400, {"error": "Content-Type must be application/json"}
+            return None
+
+        def _read_body(self):
+            data = self._read_json()
+            if data is None:
+                return None, (400, {"error": "bad json"})
+            if not isinstance(data, dict):
+                return None, (400, {"error": "request body must be a JSON object"})
+            return data, None
+
         # -- agent-facing ----------------------------------------------
         def do_POST(self):
+            guard = self._post_guards()
+            if guard is not None:
+                return self._send(*guard)
             if self.path == "/v1/approval-requests":
                 if not self._agent_ok():
-                    return self._send(401, {"error": "unauthorized"})
-                data = self._read_json()
-                if data is None:
-                    return self._send(400, {"error": "bad json"})
+                    return self._unauthorized()
+                data, err = self._read_body()
+                if err is not None:
+                    return self._send(*err)
                 return self._create(data)
             prefix = "/v1/approval-requests/"
             if self.path.startswith(prefix):
@@ -519,17 +706,17 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                 parts = rest.split("/")
                 if len(parts) == 2 and parts[1] == "decision":
                     if not self._operator_ok():
-                        return self._send(401, {"error": "unauthorized"})
-                    data = self._read_json()
-                    if data is None:
-                        return self._send(400, {"error": "bad json"})
+                        return self._unauthorized()
+                    data, err = self._read_body()
+                    if err is not None:
+                        return self._send(*err)
                     return self._decide(parts[0], data)
                 if len(parts) == 2 and parts[1] == "consume":
                     if not self._agent_ok():
-                        return self._send(401, {"error": "unauthorized"})
-                    data = self._read_json()
-                    if data is None:
-                        return self._send(400, {"error": "bad json"})
+                        return self._unauthorized()
+                    data, err = self._read_body()
+                    if err is not None:
+                        return self._send(*err)
                     return self._consume(parts[0], data)
             return self._send(404, {"error": "not found"})
 
@@ -546,6 +733,7 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                     "action_digest": r["action_digest"],
                     "action": r.get("action"),
                     "display": r.get("display"),
+                    "binding": r.get("binding"),
                     "allowed_choices": r["allowed_choices"],
                     "deadline": r["deadline"],
                 } for r in store.pending()]
@@ -559,26 +747,84 @@ def make_handler(config: Config, store: ApprovalStore, surface):
             return self._send(404, {"error": "not found"})
 
         # -- operations --------------------------------------------------
+        # The closed request field set (PROTOCOL.md §4): the sekisho
+        # fields, plus the free-form fields of the HTTP binding (§5).
+        _REQUEST_FIELDS = {"schema_version", "request_id", "action_id",
+                           "action_digest", "request_digest", "action",
+                           "display", "allowed_choices", "timeout_seconds",
+                           "surface", "command", "description",
+                           "pattern_key", "pattern_keys"}
+
         def _create(self, data):
+            unknown = set(data) - self._REQUEST_FIELDS
+            if unknown:
+                return self._send(
+                    400, {"error": f"unknown request fields: {sorted(unknown)}"})
             digest = data.get("action_digest") or data.get("request_digest") or ""
             request_id = str(data.get("request_id") or "")
             choices = data.get("allowed_choices") or []
             try:
                 timeout = int(data.get("timeout_seconds") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 timeout = 0
-            if (data.get("schema_version") != 1 or not request_id
+            schema_version = data.get("schema_version")
+            if (type(schema_version) is not int or schema_version != 1
+                    or not request_id
                     or not DIGEST_RE.match(str(digest))
                     or not isinstance(choices, list) or not choices
-                    or any(c not in KNOWN_CHOICES for c in choices)
+                    or any(not isinstance(c, str) or c not in KNOWN_CHOICES
+                           for c in choices)
                     or not (5 <= timeout <= 3600)):
                 return self._send(400, {"error": "invalid approval request"})
+
+            # Two request shapes share this endpoint (PROTOCOL.md §2
+            # and §7):
+            #  - bindable: the request carries the frozen `action`;
+            #    the digest MUST be the §2 digest of that action,
+            #    recomputed here. An approval is only ever issued
+            #    against a digest this service has itself verified
+            #    against the action the keeper is shown.
+            #  - free-form (the Hermes binding, §5): no action object;
+            #    the digest is the host's own binding over its
+            #    request, which this service cannot recompute. The
+            #    full text is the approval material, as evidence —
+            #    never presented as a digest-bound action (§7). The
+            #    record is marked binding="host" so consumers can
+            #    tell the two apart.
+            action = data.get("action")
+            display = data.get("display")
+            if not isinstance(display, dict):
+                display = {}
+            existing = store.get(request_id)
+            if action is not None or "action_digest" in data:
+                binding = "action"
+                if existing is None or existing["action_digest"] == str(digest):
+                    if not isinstance(action, dict):
+                        return self._send(
+                            400, {"error": "a bindable request must carry "
+                                            "the frozen action object"})
+                    try:
+                        computed = _jcs.action_digest(action)
+                    except ValueError as e:
+                        return self._send(400, {"error": f"invalid action: {e}"})
+                    if computed != digest:
+                        return self._send(
+                            400, {"error": "action_digest does not match "
+                                            "the action"})
+            else:
+                binding = "host"
+                action = None
+                for key in ("command", "description",
+                            "pattern_key", "pattern_keys"):
+                    if data.get(key) is not None:
+                        display[key] = data[key]
             fields = {
                 "request_id": request_id,
                 "action_id": str(data.get("action_id") or ""),
                 "action_digest": str(digest),
-                "action": data.get("action"),
-                "display": data.get("display") or {},
+                "action": action,
+                "display": display,
+                "binding": binding,
                 "allowed_choices": list(choices),
                 "timeout_seconds": timeout,
                 "surface": str(data.get("surface") or ""),
@@ -598,7 +844,11 @@ def make_handler(config: Config, store: ApprovalStore, surface):
         def _status(self, request_id):
             rec = store.get(request_id)
             if rec is None:
-                return self._send(200, {"status": "expired"})
+                # Unknown (or evicted) id: PROTOCOL.md §5's echo rule
+                # is met as far as it can be — the id is echoed; the
+                # digest is not known here and cannot be echoed.
+                return self._send(200, {"request_id": request_id,
+                                        "status": "expired"})
             try:
                 surface.poll(store, rec)
             except Exception:
@@ -609,7 +859,8 @@ def make_handler(config: Config, store: ApprovalStore, surface):
         def _status_response(self, rec, created):
             base = {"request_id": rec["request_id"],
                     "request_digest": rec["action_digest"],
-                    "action_digest": rec["action_digest"]}
+                    "action_digest": rec["action_digest"],
+                    "binding": rec.get("binding")}
             status = store.status_of(rec)
             if status == "decided":
                 body = {**base, "status": "decided",
@@ -626,6 +877,16 @@ def make_handler(config: Config, store: ApprovalStore, surface):
                               {**base, "status": "pending"})
 
         def _decide(self, request_id, data):
+            if config.surface["kind"] != "local":
+                # The configured surface is the decision source. Under
+                # http-queue, decisions arrive by folding the queue's
+                # answers; under none, there is no source at all and
+                # every request expires undecided. The operator API
+                # must not become a side door around the surface.
+                return self._send(
+                    409, {"error": "decisions are recorded by the "
+                                   "configured decision surface, not "
+                                   "the operator API"})
             digest = str(data.get("action_digest") or data.get("request_digest") or "")
             choice = str(data.get("choice") or "")
             if choice not in KNOWN_CHOICES:
@@ -655,10 +916,26 @@ def make_handler(config: Config, store: ApprovalStore, surface):
 
 
 def build_server(config: Config, now_fn=time.time):
+    if config.evidence_path:
+        # Fail at startup, not at the first decision, if the evidence
+        # log cannot be written: a gate that cannot record must not
+        # run (PROTOCOL.md §6).
+        try:
+            with open(config.evidence_path, "a", encoding="utf-8") as fh:
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as e:
+            raise ConfigError(
+                f"evidence path is not writable: {config.evidence_path}: {e}")
     store = ApprovalStore(evidence_path=config.evidence_path, now_fn=now_fn)
     surface = build_surface(config)
-    server = ThreadingHTTPServer((config.listen, config.port),
-                                 make_handler(config, store, surface))
+    handler = make_handler(config, store, surface)
+    if ":" in config.listen:
+        class _Server6(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+        server = _Server6((config.listen, config.port), handler)
+    else:
+        server = ThreadingHTTPServer((config.listen, config.port), handler)
     server.store = store  # for tests/diagnostics
     return server
 
@@ -669,10 +946,14 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         config = load_config(args.config)
+        server = build_server(config)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         return 2
-    server = build_server(config)
+    except OSError as e:
+        print(f"cannot bind {config.listen}:{config.port}: {e}",
+              file=sys.stderr)
+        return 2
     print(f"sekisho approval service on {config.listen}:{config.port} "
           f"(surface={config.surface['kind']}, "
           f"auth={'off (loopback opt-in)' if config.allow_unauthenticated else 'token'})",
