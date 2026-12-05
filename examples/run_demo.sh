@@ -110,4 +110,4 @@ cat "$TMP/reconcile2.log"
 [ "$RC" -eq 2 ] || fail "expected reconcile exit 2 (bypass detected), got $RC"
 grep -q "UNMATCHED merged PR #99" "$TMP/reconcile2.log" || fail "PR #99 not flagged"
 
-echo "DEMO PASS: freeze -> approve -> execute -> reconcile, and the bypass was caught"
+echo "DEMO PASS: freeze -> approve -> execute -> reconcile, and the planted bypass was caught"

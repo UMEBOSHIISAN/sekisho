@@ -11,7 +11,8 @@ Usage:
   demo_agent.py run --endpoint http://127.0.0.1:18931 \
       --token demo-agent-token --sandbox DIR --records FILE
 
-Exits 0 if the push was approved and landed, 3 if denied/expired.
+Exits 0 if the push was approved and landed, 2 if the request or the
+consume could not be completed (service error), 3 if denied/expired.
 """
 
 import argparse
@@ -118,19 +119,27 @@ def main() -> int:
         return 2
     print("approval consumed (exactly once)")
 
+    # Write the gate record BEFORE the effect (intent-before-effect),
+    # naming the approval it rides on, so the record can be joined
+    # back to the evidence log. (In a real deployment the record is
+    # written by the approval-authority side, not by the agent — see
+    # reconciler/README.md. This demo plays both roles in one process
+    # to keep the loop readable.)
+    record = {
+        "operation": "push", "repository": REPO, "branch": BRANCH,
+        "head_sha": HEAD_SHA, "pr_number": None,
+        "request_id": request_id, "action_digest": digest,
+        "ts": "2026-01-05T10:00:00Z",
+    }
+    with open(args.records, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+
     # The effect, exactly as frozen.
     sandbox = Path(args.sandbox)
     sandbox.mkdir(parents=True, exist_ok=True)
     (sandbox / "pushed.txt").write_text(
         f"push {BRANCH} {HEAD_SHA}\n", encoding="utf-8")
-    record = {
-        "operation": "push", "repository": REPO, "branch": BRANCH,
-        "head_sha": HEAD_SHA, "pr_number": None,
-        "ts": "2026-01-05T10:00:00Z",
-    }
-    with open(args.records, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
-    print(f"effect landed: {BRANCH} at {HEAD_SHA[:12]}… (gate record written)")
+    print(f"effect landed: {BRANCH} at {HEAD_SHA[:12]}… (gate record written first)")
     return 0
 
 
