@@ -1,4 +1,10 @@
+# Local runtime state created by following the docs — never commit these.
+config.json
+service/config.json
+service/evidence.jsonl
+evidence.jsonl
+gate-records.jsonl
+
+# Python
 __pycache__/
 *.pyc
-evidence.jsonl
-config.json
