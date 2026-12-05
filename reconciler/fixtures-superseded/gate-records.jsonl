@@ -1,0 +1,3 @@
+{"operation": "push", "repository": "example-org/example-repo", "branch": "main", "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "pr_number": null, "ts": "2026-01-05T08:00:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/x", "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "pr_number": null, "ts": "2026-01-05T08:05:00Z"}
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/x", "head_sha": "cccccccccccccccccccccccccccccccccccccccc", "pr_number": null, "ts": "2026-01-05T08:10:00Z"}

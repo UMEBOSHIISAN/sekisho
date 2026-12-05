@@ -6,6 +6,8 @@ evidence.jsonl
 gate-records.jsonl
 # …but the reconciler's self-test fixtures are data, not ledgers:
 !reconciler/fixtures-bypass/gate-records.jsonl
+!reconciler/fixtures-superseded/gate-records.jsonl
+!reconciler/fixtures-forcepush/gate-records.jsonl
 !reconciler/fixtures-forged/gate-records.jsonl
 !reconciler/fixtures-forged/evidence.jsonl
 !reconciler/fixtures-forged/evidence-full.jsonl
