@@ -329,7 +329,18 @@ class ApprovalStore:
                         "deadline": now + fields["timeout_seconds"],
                         "decision": None, "expired": False, "consumed": False,
                         "surface_ref": None})
-            self._evidence("requested", rec)
+            # The frozen action rides on the `requested` evidence line
+            # (action-bound requests only). The evidence trail is the
+            # authority's own record of what was frozen; carrying the
+            # action there is what lets the evidence bridge
+            # (bridge/bridge.py) derive gate records from consumed
+            # approvals without trusting any agent-side claim. The
+            # bridge re-verifies the action against the recorded
+            # digest before deriving anything from it.
+            if isinstance(rec.get("action"), dict):
+                self._evidence("requested", rec, action=rec["action"])
+            else:
+                self._evidence("requested", rec)
             self._requests[rec["request_id"]] = rec
             return rec, True
 

@@ -166,6 +166,56 @@ class TestHappyPaths(ServiceTestCase):
         self.assertEqual(body["status"], "decided")
 
 
+class TestEvidenceTrail(ServiceTestCase):
+    """The evidence trail is the authority's own record; the bridge
+    (bridge/bridge.py) derives gate records from it, so what each
+    line carries is a contract, not an implementation detail."""
+
+    def setUp(self):
+        super().setUp()
+        self.evidence_path = Path(tempfile.mkdtemp()) / "evidence.jsonl"
+        self.running.stop()
+        self.running = RunningService(
+            make_config(evidence_path=str(self.evidence_path)))
+        self.addCleanup(self.running.stop)
+
+    def evidence_lines(self):
+        return [json.loads(line) for line in
+                self.evidence_path.read_text(encoding="utf-8").splitlines()]
+
+    def test_requested_line_carries_the_frozen_action(self):
+        self.running.create()
+        self.running.call(
+            "POST", "/v1/approval-requests/req-1/decision",
+            {"action_digest": DIGEST, "choice": "once",
+             "decided_by": "keeper"}, token=OPERATOR)
+        self.running.call(
+            "POST", "/v1/approval-requests/req-1/consume",
+            {"action_digest": DIGEST}, token=AGENT)
+        lines = self.evidence_lines()
+        self.assertEqual([l["event"] for l in lines],
+                         ["requested", "decided", "consumed"])
+        # The frozen action rides on the requested line, verbatim, so
+        # the bridge can re-verify it against the recorded digest.
+        self.assertEqual(lines[0]["action"], ACTION)
+        for line in lines:
+            self.assertEqual(line["request_id"], "req-1")
+            self.assertEqual(line["action_digest"], DIGEST)
+
+    def test_host_bound_requested_line_has_no_action(self):
+        status, _ = self.running.call("POST", "/v1/approval-requests", {
+            "schema_version": 1, "request_id": "req-free",
+            "request_digest": DIGEST,
+            "command": "rm -rf /tmp/example-scratch",
+            "allowed_choices": ["once", "deny"], "timeout_seconds": 300,
+        }, token=AGENT)
+        self.assertEqual(status, 202)
+        lines = self.evidence_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["event"], "requested")
+        self.assertNotIn("action", lines[0])
+
+
 class TestFailClosed(ServiceTestCase):
     def test_expiry_blocks_decision_and_consume(self):
         self.running.create(timeout=300)

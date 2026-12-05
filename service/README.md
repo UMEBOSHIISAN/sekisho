@@ -99,7 +99,11 @@ folding pattern, including the unmappable-decision → expired rule.
 - The evidence log is append-mode, **not tamper-evident**: no hash
   chain, no external anchor. It is evidence only while it lives
   outside the agent's reach; tamper evidence is the canonical
-  ledger's job (mothership), not this minimal store's.
+  ledger's job (mothership), not this minimal store's. For
+  action-bound requests the `requested` line also carries the
+  frozen action — that is what the
+  [evidence bridge](../bridge/README.md) re-verifies against the
+  recorded digest and turns into gate records for the reconciler.
 - The service renders the keeper's approval material as data; it
   performs no confusable/bidi escaping of its own. PROTOCOL.md §8's
   rendering rules are requirements on the authority's display layer
@@ -112,7 +116,7 @@ folding pattern, including the unmappable-decision → expired rule.
 python3 -m unittest discover -s service/tests -v
 ```
 
-58 tests: happy paths (approve/deny/idempotent retry), the
+60 tests: happy paths (approve/deny/idempotent retry), the
 fail-closed set (expiry, digest mismatch — including a submitted
 digest that does not match the submitted action — double decision,
 double consume, consume-before-decision, consume-after-deadline,
@@ -132,4 +136,7 @@ free-form (host-bound) request shape, and the http-queue surface
 folding an external `allow` to `once` and a `deny` to `deny`,
 degrading to expiry when the queue is unreachable, and refusing to
 attach approval material too large for the queue's fields rather
-than truncating it.
+than truncating it. The evidence-trail tests pin what each evidence
+line carries — in particular that the `requested` line of an
+action-bound request carries the frozen action verbatim, and a
+host-bound request's line carries none.
