@@ -1,0 +1,47 @@
+[
+  {
+    "number": 1,
+    "state": "closed",
+    "title": "Add the login flow",
+    "head": {
+      "ref": "feature/login",
+      "sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "0000000000000000000000000000000000000000"
+    },
+    "merge_commit_sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "merged_at": "2026-01-05T08:25:00Z"
+  },
+  {
+    "number": 2,
+    "state": "closed",
+    "title": "Unrecorded change (no gate record exists for this merge)",
+    "head": {
+      "ref": "feature/secret",
+      "sha": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    },
+    "merge_commit_sha": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    "merged_at": "2026-01-05T09:02:00Z"
+  },
+  {
+    "number": 3,
+    "state": "closed",
+    "title": "Abandoned experiment",
+    "head": {
+      "ref": "feature/abandoned",
+      "sha": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+    },
+    "base": {
+      "ref": "main",
+      "sha": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    },
+    "merge_commit_sha": null,
+    "merged_at": null
+  }
+]

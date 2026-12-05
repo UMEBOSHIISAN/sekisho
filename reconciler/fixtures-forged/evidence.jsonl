@@ -1,0 +1,9 @@
+{"ts": "2026-01-05T08:10:00Z", "event": "requested", "request_id": "req-push", "action_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"ts": "2026-01-05T08:10:00Z", "event": "decided", "request_id": "req-push", "action_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "choice": "once", "decided_by": "keeper"}
+{"ts": "2026-01-05T08:10:00Z", "event": "consumed", "request_id": "req-push", "action_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "choice": "once"}
+{"ts": "2026-01-05T08:11:00Z", "event": "requested", "request_id": "req-create", "action_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"ts": "2026-01-05T08:11:00Z", "event": "decided", "request_id": "req-create", "action_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "choice": "once", "decided_by": "keeper"}
+{"ts": "2026-01-05T08:11:00Z", "event": "consumed", "request_id": "req-create", "action_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "choice": "once"}
+{"ts": "2026-01-05T08:25:00Z", "event": "requested", "request_id": "req-merge-1", "action_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+{"ts": "2026-01-05T08:25:00Z", "event": "decided", "request_id": "req-merge-1", "action_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "choice": "once", "decided_by": "keeper"}
+{"ts": "2026-01-05T08:25:00Z", "event": "consumed", "request_id": "req-merge-1", "action_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "choice": "once"}

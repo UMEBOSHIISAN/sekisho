@@ -25,6 +25,13 @@ python3 reconcile.py \
   --records fixtures/gate-records.jsonl \
   --fixture fixtures
 
+# With the evidence join: also check each record's named approval
+# against the approval service's evidence log
+python3 reconcile.py \
+  --repo example-org/example-repo \
+  --records gate-records.jsonl \
+  --evidence evidence.jsonl
+
 ./run_selftest.sh
 ```
 
@@ -52,6 +59,20 @@ evidence log, and a record with no corresponding approval is itself
 worth investigating. (The demo agent's records carry both fields;
 the reconciler's matching itself uses the fields listed above.)
 
+The records do not have to be written by whatever executes through
+the gate: the [evidence bridge](../bridge/README.md) derives them
+on the authority side from the approval service's evidence log —
+one record per consumed approval, the frozen action re-verified
+against its recorded digest. With `--evidence <evidence.jsonl>`
+(or an `"evidence"` key per `--config` target) the join above stops
+being a manual possibility: every record carrying both binding ids
+is checked against the log's `consumed` events, and a record whose
+approval was never spent is reported as a mismatch
+(`records_without_consumed_approval`). Records without both ids
+cannot be joined and are only counted
+(`records_without_binding_ids`) — carrying the ids is optional, so
+their absence is not an accusation.
+
 ## What counts as a mismatch
 
 Ground truth is exactly two things: the **current branch heads** and
@@ -66,6 +87,10 @@ the **merged PRs** (number, head SHA, merge commit SHA, merge time).
   appears nowhere in the current state: recorded-but-never-landed,
   or landed-and-since-overwritten/deleted. This tool cannot
   distinguish the two, and says so.
+- **records_without_consumed_approval** — only with `--evidence`:
+  a record naming an approval (`request_id` + `action_digest`) that
+  the evidence log never shows as consumed. The record claims an
+  approval that was never spent.
 
 ## What a result proves — and what it does not
 

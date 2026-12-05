@@ -24,6 +24,12 @@ Targets can also be given as a JSON config (--config): a list of
 reconciled in one run. The aggregate exit code is 2 if any target has
 mismatches, 1 if any target errored, else 0.
 
+With --evidence (or an "evidence" key per config target), records
+are additionally joined against the approval service's evidence log:
+a record carrying (request_id, action_digest) for which the evidence
+shows no `consumed` event is reported as a mismatch — a record
+claiming an approval that was never spent.
+
 Exit codes: 0 = everything matches, 2 = mismatches found, 1 = error.
 Stdlib only.
 """
@@ -161,10 +167,47 @@ def load_gate_records(path, repo):
 
 
 # --------------------------------------------------------------------------
+# Evidence join (optional)
+# --------------------------------------------------------------------------
+
+def load_evidence_consumed(path):
+    """Load the approval service's evidence JSONL; return the set of
+    (request_id, action_digest) pairs that reached a `consumed` event.
+
+    Used by the --evidence join: a gate record that names an approval
+    the evidence never shows as consumed is a claim with nothing
+    behind it. Parsing is strict — if the operator asked for the
+    join, broken evidence is an error, not silence.
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise ReconcileError(f"evidence file not found: {path}")
+    consumed = set()
+    for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            raise ReconcileError(f"{path}:{lineno}: not valid JSON")
+        if not isinstance(obj, dict):
+            raise ReconcileError(f"{path}:{lineno}: evidence line is not a JSON object")
+        if obj.get("event") == "consumed":
+            rid, digest = obj.get("request_id"), obj.get("action_digest")
+            if not isinstance(rid, str) or not isinstance(digest, str):
+                raise ReconcileError(
+                    f"{path}:{lineno}: consumed evidence line lacks "
+                    "request_id / action_digest")
+            consumed.add((rid, digest))
+    return consumed
+
+
+# --------------------------------------------------------------------------
 # Reconciliation
 # --------------------------------------------------------------------------
 
-def reconcile(repo, branch_heads, merged_prs, records):
+def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
     # Every SHA visible anywhere in the current GitHub state.
     state_shas = set()
     for b in branch_heads:
@@ -214,7 +257,7 @@ def reconcile(repo, branch_heads, merged_prs, records):
 
     unlanded = [r for r in records if r["head_sha"] not in state_shas]
 
-    return {
+    result = {
         "repository": repo,
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "counts": {
@@ -228,23 +271,54 @@ def reconcile(repo, branch_heads, merged_prs, records):
         "unlanded_gate_records": unlanded,
     }
 
+    if consumed_pairs is not None:
+        # The --evidence join: a record carrying both binding ids is
+        # claiming a specific approval. If the evidence shows no
+        # consumption for that (request_id, action_digest) pair, the
+        # claim has nothing behind it — worth investigating exactly
+        # like an unmatched change. Records without both ids cannot
+        # be joined and are only counted: carrying the ids is
+        # optional, so their absence is not an accusation.
+        without_approval = []
+        without_ids = 0
+        for r in records:
+            rid, digest = r.get("request_id"), r.get("action_digest")
+            if isinstance(rid, str) and isinstance(digest, str):
+                if (rid, digest) not in consumed_pairs:
+                    without_approval.append(r)
+            else:
+                without_ids += 1
+        result["records_without_consumed_approval"] = without_approval
+        result["records_without_binding_ids"] = without_ids
+        result["counts"]["records_without_consumed_approval"] = \
+            len(without_approval)
+
+    return result
+
 
 # --------------------------------------------------------------------------
 # One target / main
 # --------------------------------------------------------------------------
 
-def run_target(repo, records_path, fixture_dir):
+def run_target(repo, records_path, fixture_dir, evidence_path=None):
     """Reconcile one target; returns (result_dict, mismatch_count)."""
     if not isinstance(repo, str) or repo.count("/") != 1 \
             or not all(repo.split("/")):
         raise ReconcileError(f"repo must be an owner/name slug, got: {repo!r}")
     branch_heads, merged_prs = fetch_github_state(repo, fixture_dir)
     records, ignored = load_gate_records(records_path, repo)
-    result = reconcile(repo, branch_heads, merged_prs, records)
+    consumed_pairs = None
+    if evidence_path:
+        consumed_pairs = load_evidence_consumed(evidence_path)
+    result = reconcile(repo, branch_heads, merged_prs, records,
+                       consumed_pairs=consumed_pairs)
     if ignored:
         result["records_for_other_repos_ignored"] = ignored
     c = result["counts"]
-    return result, c["unmatched_github_changes"] + c["unlanded_gate_records"]
+    mismatches = c["unmatched_github_changes"] + c["unlanded_gate_records"]
+    if consumed_pairs is not None:
+        mismatches += c["records_without_consumed_approval"]
+    return result, mismatches
 
 
 def report(result, stream):
@@ -267,6 +341,11 @@ def report(result, stream):
     for r in result["unlanded_gate_records"]:
         print(f"  UNLANDED {r['operation']} {r['branch']} "
               f"head {r['head_sha'][:12]}… recorded {r['ts']}", file=stream)
+    for r in result.get("records_without_consumed_approval", []):
+        print(f"  NO APPROVAL {r['operation']} {r['branch']} "
+              f"head {r['head_sha'][:12]}… claims request "
+              f"{r.get('request_id')} but the evidence shows no "
+              "consumption for it", file=stream)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -290,6 +369,11 @@ def main(argv=None):
     ap.add_argument("--fixture", metavar="DIR",
                     help="offline mode (single-target): read canned gh "
                          "responses from DIR instead of calling gh")
+    ap.add_argument("--evidence", metavar="JSONL",
+                    help="optional join: the approval service's "
+                         "evidence log; records naming an approval "
+                         "the evidence never shows as consumed are "
+                         "reported as mismatches")
     args = ap.parse_args(argv)
 
     targets = []
@@ -308,17 +392,20 @@ def main(argv=None):
                 print(f"error: config target #{i} needs 'repo' and 'records'",
                       file=sys.stderr)
                 return 1
-            targets.append((t["repo"], t["records"], t.get("fixture")))
+            targets.append((t["repo"], t["records"], t.get("fixture"),
+                            t.get("evidence")))
     elif args.repo and args.records:
-        targets.append((args.repo, args.records, args.fixture))
+        targets.append((args.repo, args.records, args.fixture,
+                        args.evidence))
     else:
         ap.error("give either --config, or --repo + --records")
 
     any_mismatch = False
     any_error = False
-    for repo, records_path, fixture_dir in targets:
+    for repo, records_path, fixture_dir, evidence_path in targets:
         try:
-            result, mismatches = run_target(repo, records_path, fixture_dir)
+            result, mismatches = run_target(repo, records_path,
+                                            fixture_dir, evidence_path)
         except ReconcileError as e:
             print(f"error: {e}", file=sys.stderr)
             any_error = True

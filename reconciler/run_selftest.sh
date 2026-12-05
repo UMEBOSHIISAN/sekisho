@@ -31,6 +31,15 @@
 # branch now sits at the second head, and the first record reads
 # "unlanded" — expected noise, documented in the README. A recorded
 # merge (PR #1) and a closed-unmerged PR (#2) must not be flagged.
+#
+# Case 7 (fixtures-forged/): the --evidence join. The world and the
+# records are the fully-matched set of case 2, but every record now
+# carries (request_id, action_digest) binding ids. The partial
+# evidence log shows consumption for only three of the four
+# approvals, so the merge record for PR #2 claims an approval that
+# was never spent: exit 2, exactly one records_without_consumed_
+# approval. With the complete evidence log the same records pass
+# (exit 0).
 set -u
 cd "$(dirname "$0")"
 REPO="example-org/example-repo"
@@ -176,5 +185,36 @@ print("ok: case 6 classification (3 unmatched branch heads: direct push, "
       "swapped head, wrong-branch record; 2 unlanded: stale + superseded)")
 EOF
 check $? "case 6 classification"
+
+echo "--- case 7: --evidence join flags a record with no spent approval (exit 2) ---"
+python3 reconcile.py --repo "$REPO" \
+  --records fixtures-forged/gate-records.jsonl \
+  --fixture fixtures-forged \
+  --evidence fixtures-forged/evidence.jsonl >"$TMP/out9.json" 2>"$TMP/err9.txt"
+RC=$?
+cat "$TMP/err9.txt"
+[ "$RC" -eq 2 ]; check $? "exit code 2 when a record claims an unspent approval (got $RC)"
+OUT="$TMP/out9.json" python3 - <<'EOF'
+import json, os
+r = json.load(open(os.environ["OUT"]))
+c = r["counts"]
+assert c["unmatched_github_changes"] == 0, c
+assert c["unlanded_gate_records"] == 0, c
+assert c["records_without_consumed_approval"] == 1, c
+flagged = r["records_without_consumed_approval"]
+assert flagged[0]["request_id"] == "req-merge-2", flagged
+assert flagged[0]["pr_number"] == 2, flagged
+print("ok: case 7 classification (exactly the PR #2 merge record flagged)")
+EOF
+check $? "case 7 classification"
+
+echo "--- case 7b: complete evidence passes the join (exit 0) ---"
+python3 reconcile.py --repo "$REPO" \
+  --records fixtures-forged/gate-records.jsonl \
+  --fixture fixtures-forged \
+  --evidence fixtures-forged/evidence-full.jsonl >"$TMP/out10.json" 2>"$TMP/err10.txt"
+RC=$?
+cat "$TMP/err10.txt"
+[ "$RC" -eq 0 ]; check $? "exit code 0 when every record's approval was spent (got $RC)"
 
 echo "SELFTEST PASS"

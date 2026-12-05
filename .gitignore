@@ -4,8 +4,11 @@ service/config.json
 service/evidence.jsonl
 evidence.jsonl
 gate-records.jsonl
-# …but the reconciler's self-test fixture is data, not a ledger:
+# …but the reconciler's self-test fixtures are data, not ledgers:
 !reconciler/fixtures-bypass/gate-records.jsonl
+!reconciler/fixtures-forged/gate-records.jsonl
+!reconciler/fixtures-forged/evidence.jsonl
+!reconciler/fixtures-forged/evidence-full.jsonl
 
 # Python
 __pycache__/
