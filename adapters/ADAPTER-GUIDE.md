@@ -1,3 +1,5 @@
+English | [日本語](ADAPTER-GUIDE.ja.md)
+
 # Writing a sekisho adapter
 
 An adapter is the part of sekisho that lives inside the agent's

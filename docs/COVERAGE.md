@@ -1,3 +1,5 @@
+English | [日本語](COVERAGE.ja.md)
+
 # Coverage
 
 A sekisho deployment's guarantee extends **only to the traffic that

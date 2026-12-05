@@ -1,3 +1,5 @@
+English | [日本語](HARDNESS.ja.md)
+
 # Hardness levels
 
 sekisho deployments are not equally strong, and the vocabulary

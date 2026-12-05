@@ -1,3 +1,5 @@
+English | [日本語](PROTOCOL.ja.md)
+
 # sekisho protocol — specification v1 (frozen 2026-12-05)
 
 sekisho is a checkpoint for AI agents: an agent's *exits* — the tool

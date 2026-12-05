@@ -1,3 +1,5 @@
+English | [日本語](THREAT-MODEL.ja.md)
+
 # Threat model
 
 This document is the part of sekisho that will be judged, so it is
