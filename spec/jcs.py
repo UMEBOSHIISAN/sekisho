@@ -3,21 +3,30 @@
 
 The action digest is SHA-256 over the RFC 8785 (JCS) canonical JSON
 serialization of the action object ``{"method": ..., "name": ...,
-"arguments": {...}}`` — the same construction the IETF WIMSE tool-call
-proof draft uses for its Action Digest, so implementations can converge.
+"arguments": {...}}`` — the construction the IETF WIMSE tool-call
+proof draft uses for its Action Digest, restricted to the profile
+below, so implementations can converge.
 
-This module implements the subset of RFC 8785 needed for action objects:
+This module implements the subset of RFC 8785 needed for action objects.
+It is the same construction as the WIMSE draft's Action Digest,
+restricted to a profile (the fixed three-key action object and the
+number rule below) so that independent implementations serialize
+identically:
 
 - object keys sorted by UTF-16 code units, no whitespace;
 - strings escaped exactly as JSON requires (``"``, ``\\``, and control
   characters; everything else emitted as-is and encoded UTF-8);
 - booleans and null as literals;
-- numbers: **integers only**. RFC 8785 number serialization follows
-  ECMAScript ``Number::toString``, which is easy to get subtly wrong
-  across languages; a normalization bug here is an approval bug (two
-  different actions colliding on one digest). The sekisho spec
-  therefore forbids non-integer numbers inside actions — put quantities
-  that are not integers in strings. This module raises on floats.
+- numbers: **integers only, within ±(2^53−1)**. RFC 8785 number
+  serialization follows ECMAScript ``Number::toString``, which is
+  easy to get subtly wrong across languages; a normalization bug here
+  is an approval bug (two different actions colliding on one digest).
+  Integers within ±(2^53−1) are the range ECMAScript represents
+  exactly, so every implementation emits the same decimal text for
+  them. Beyond that range even integers diverge (Python prints the
+  exact value, ECMAScript rounds), so the sekisho spec forbids them
+  in actions — put quantities that are not small integers in strings.
+  This module raises on floats and on out-of-range integers.
 
 Stdlib only.
 """
@@ -68,6 +77,10 @@ def canonicalize(value) -> str:
     if isinstance(value, str):
         return _escape_string(value)
     if isinstance(value, int):  # bool handled above (bool subclasses int)
+        if not (-(2**53) + 1 <= value <= 2**53 - 1):
+            raise ValueError(
+                "integer outside the exactly representable range "
+                "±(2^53-1); encode the quantity as a string instead")
         return str(value)
     if isinstance(value, float):
         raise ValueError(
@@ -93,8 +106,22 @@ def action_digest(action: dict) -> str:
     """
     if not isinstance(action, dict) or set(action.keys()) != {"method", "name", "arguments"}:
         raise ValueError("an action has exactly the keys: method, name, arguments")
-    canonical = canonicalize(action)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if not isinstance(action["method"], str) \
+            or not isinstance(action["name"], str) \
+            or not isinstance(action["arguments"], dict):
+        raise ValueError(
+            "action method and name must be strings, arguments an object")
+    try:
+        canonical = canonicalize(action)
+    except RecursionError:
+        raise ValueError("action is nested too deeply") from None
+    try:
+        encoded = canonical.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(
+            "action contains lone surrogates, which cannot be encoded "
+            "as UTF-8") from None
+    return hashlib.sha256(encoded).hexdigest()
 
 
 if __name__ == "__main__":

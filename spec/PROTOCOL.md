@@ -47,16 +47,22 @@ action_digest = SHA-256( JCS( {"method": ..., "name": ..., "arguments": ...} ) )
 ```
 
 where JCS is the JSON Canonicalization Scheme, RFC 8785. This is the
-same construction as the *Action Digest* in the IETF WIMSE tool-call
-proof draft (`draft-lee-wimse-local-tool-call-proof-01`); §9 gives the
-field correspondence.
+*Action Digest* construction of the IETF WIMSE tool-call proof draft
+(`draft-lee-wimse-local-tool-call-proof-01`), restricted to a profile:
+the fixed three-key action object and the number rules below. §9
+gives the field correspondence.
 
 Rules that exist because **a normalization bug is an approval bug**:
 
-- Numbers inside actions MUST be integers. Non-integer quantities MUST
-  be encoded as strings. (RFC 8785 number serialization follows
-  ECMAScript rules that implementations get subtly wrong; integer-only
-  removes the largest divergence surface.)
+- `method` and `name` MUST be strings and `arguments` MUST be an
+  object; anything else is not an action and has no digest.
+- Numbers inside actions MUST be integers within ±(2^53−1).
+  Non-integer quantities, and integers outside that range, MUST be
+  encoded as strings. (RFC 8785 number serialization follows
+  ECMAScript rules that implementations get subtly wrong; integers
+  within ±(2^53−1) are exactly the range every implementation
+  serializes identically, so the profile removes the divergence
+  surface instead of trusting each serializer.)
 - Implementations MUST pass the conformance vectors in
   `digest-vectors.json` (same action → same digest; different action →
   different digest). `jcs.py` beside this document is the reference
@@ -135,6 +141,16 @@ A second submission with the same `request_id` and the same digest is
 an idempotent retry and returns the existing state. The same
 `request_id` with a **different** digest is a conflict and MUST be
 rejected: a request ID is bound to exactly one digest for its life.
+A retry that changes the request's parameters (choices, deadline)
+under the same ID and digest is likewise a conflict.
+
+The HTTP binding (§5) additionally carries the free-form fields of
+§7 hosts — `request_digest` (the binding's name for the digest),
+`command`, `description`, `pattern_key`, `pattern_keys`. Those belong
+to the binding's closed set; they are not extensions of the action,
+and a request carrying them carries no `action` and is marked
+`binding: "host"` by the service (its digest is the host's own and
+cannot be recomputed service-side).
 
 A decision response carries: `request_id`, `action_digest`, `status`
 (`pending` / `decided` / `expired`), and when decided, `choice` and
@@ -189,13 +205,39 @@ POST {endpoint}/v1/approval-requests/{request_id}/consume    (agent credential)
 {"action_digest": ...}
 ```
 
+Reference-service notes (how the implementation in `service/` meets
+the rules above):
+
+- For a request carrying the frozen `action`, the service recomputes
+  the §2 digest itself and refuses a mismatch; approval material for
+  an external queue is rendered from that verified action, not from
+  agent free text.
+- The decision route exists only under the `local` decision surface.
+  Under `http-queue`, decisions arrive by folding the queue's
+  answers; under `none` there is no decision source. The operator API
+  is never a side door around the configured surface.
+- Consume is an in-process compare-and-swap under a lock, and each
+  state change is written to the evidence log (flushed and fsynced)
+  *before* it takes effect, so a write failure leaves the state
+  unchanged and fails closed. The durable-ledger form of the rule is
+  §11, implemented by the canonical ledger (mothership); the
+  reference store's evidence log is append-mode and not
+  tamper-evident.
+- A status body for a consumed request still reports the decision,
+  with `consumed: true`: the approval is spent, and a client MUST
+  NOT treat that body as a live approval.
+
 ## 6. Fail-closed rules
 
 Everything below ends in refusal, never in a degraded approval:
 
-- **No decision by the deadline** → expired → the effect does not run.
+- **No decision by the deadline** → expired → the gate withholds
+  approval; a conforming client does not run the effect. The same
+  holds for an approval decided in time but consumed late: consume
+  requires a decided *and unexpired* approval (§3 step 4).
 - **Service unreachable, malformed responses, digest or ID mismatch**
-  → transport failure → the effect does not run.
+  → transport failure → the client fails closed and does not run
+  the effect.
 - **Configuration errors are not "unset".** If gate configuration
   (jurisdiction patterns, transport selection, credentials) cannot be
   read or is malformed, the gate MUST refuse the action *before* any
@@ -247,7 +289,10 @@ answer is to constrain what a decision is made *from*:
   it.
 - Rendering MUST escape confusables (homoglyphs, bidirectional text
   controls) — the approval screen is an injection surface
-  (cf. OWASP ASI09).
+  (cf. OWASP ASI09). These rendering rules are requirements on the
+  authority's display layer; the reference approval service performs
+  no confusable-escaping of its own (it serves JSON records), so a
+  deployment's decision surface is where they apply.
 - Merges are human-only. Delegation, where it exists at all, is
   explicit, default-off, scope-limited, and never covers merges.
 - There is no auto-approval option and no LLM-issued approval: a
