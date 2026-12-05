@@ -3,16 +3,15 @@ English | [日本語](README.ja.md)
 # sekisho
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" alt="sekisho" width="308">
-  </picture>
+  <img src="docs/assets/logo-main.webp" alt="sekisho — a checkpoint for AI agents" width="420">
 </p>
 
 **A checkpoint for AI agents.** Before an agent may do anything
 that changes the outside world — push code, merge a pull request,
 delete files, send a message — it has to stop at a gate, say
-exactly what it is about to do, and wait.
+exactly what it is about to do, and wait. A human then approves
+that exact action — or stops it — before anything takes effect.
+The agent cannot approve itself.
 
 Nothing on the gated path goes ahead until an **approval
 authority** — a service that lives **outside the agent's trust

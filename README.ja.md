@@ -3,17 +3,16 @@
 # sekisho
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" alt="sekisho" width="308">
-  </picture>
+  <img src="docs/assets/logo-main.webp" alt="sekisho — AI エージェントのための関所" width="420">
 </p>
 
 **AI エージェントのための関所。** エージェントが外の世界を変える
 こと — コードの push、プルリクエストのマージ、ファイルの削除、
 メッセージの送信 — をする前に、エージェントはゲートで止まり、
 自分がまさにやろうとしていることを正確に申告して、待たなければ
-なりません。
+なりません。そして、その行為が実行される前に、人間がその正確な
+内容を承認するか、止めるかを決めます。エージェントが自分で承認
+することはできません。
 
 ゲートを通る経路では、**承認オーソリティ**（approval authority）
 — **エージェントの信頼ドメインの外**に置かれたサービス（別の
