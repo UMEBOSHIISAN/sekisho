@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Digest conformance vectors
+        run: python3 spec/check_vectors.py
+      - name: Approval service tests
+        run: python3 -m unittest discover -s service/tests
+      - name: Reconciler self-test (incl. bypass detection)
+        run: bash reconciler/run_selftest.sh
+      - name: Demo loop (freeze -> approve -> execute -> reconcile)
+        run: bash examples/run_demo.sh
