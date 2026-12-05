@@ -50,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "spec"))
 import jcs  # noqa: E402
+import evidence_chain  # noqa: E402
 
 
 class BridgeError(Exception):
@@ -106,6 +107,14 @@ def load_evidence(path):
                 f"{path}:{lineno}: unknown evidence event {obj['event']!r} "
                 "(this bridge does not guess at evidence it cannot read)")
         events.append(obj)
+    # The hash chain is verified before anything is derived: an
+    # edited, reordered, or partially deleted log must not become
+    # records. (A tail-truncated log is still a valid chain prefix —
+    # the chain alone cannot see that; see spec/evidence_chain.py.)
+    try:
+        evidence_chain.verify_entries(events, source=str(path))
+    except evidence_chain.ChainError as e:
+        raise BridgeError(f"evidence chain does not verify: {e}")
     return events
 
 

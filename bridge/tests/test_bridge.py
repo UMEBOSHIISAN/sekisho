@@ -22,6 +22,7 @@ import bridge  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "spec"))
 import jcs  # noqa: E402
+import evidence_chain  # noqa: E402
 
 REPO = "example-org/example-repo"
 PUSH = {"method": "git", "name": "push",
@@ -44,9 +45,20 @@ SHELL = {"method": "shell", "name": "execute",
 TS = "2026-01-05T10:00:00+00:00"
 
 
+def chained(lines):
+    """Apply the evidence hash chain (spec/evidence_chain.py), the
+    way the service writes it."""
+    out, prev = [], evidence_chain.GENESIS
+    for i, entry in enumerate(lines):
+        line = evidence_chain.chain_line(entry, i, prev)
+        prev = line["chain"]
+        out.append(line)
+    return out
+
+
 def trail(rid, action, decide=True, choice="once", consume=True,
           with_action=True):
-    """Evidence lines for one request, service-shaped."""
+    """Evidence lines for one request, service-shaped (chained)."""
     digest = jcs.action_digest(action)
     lines = [{"ts": TS, "event": "requested", "request_id": rid,
               "action_digest": digest}]
@@ -59,7 +71,7 @@ def trail(rid, action, decide=True, choice="once", consume=True,
     if consume:
         lines.append({"ts": TS, "event": "consumed", "request_id": rid,
                       "action_digest": digest, "choice": choice})
-    return lines
+    return chained(lines)
 
 
 class TestDeriveRecords(unittest.TestCase):
@@ -202,6 +214,45 @@ class TestLoadEvidence(unittest.TestCase):
     def test_missing_file_refused(self):
         with self.assertRaises(bridge.BridgeError):
             bridge.load_evidence("/nonexistent-dir-xyz/evidence.jsonl")
+
+
+class TestEvidenceChain(unittest.TestCase):
+    """The bridge verifies the evidence hash chain before deriving
+    anything: an edited, reordered, or gutted log is not evidence."""
+
+    def write(self, lines):
+        path = Path(tempfile.mkdtemp()) / "evidence.jsonl"
+        path.write_text("".join(json.dumps(l) + "\n" for l in lines),
+                        encoding="utf-8")
+        return str(path)
+
+    def test_valid_chain_loads(self):
+        events = bridge.load_evidence(self.write(trail("req-1", PUSH)))
+        self.assertEqual(len(events), 3)
+
+    def test_edited_line_refused(self):
+        lines = trail("req-1", PUSH)
+        lines[1]["choice"] = "deny"  # rewrite history after the fact
+        with self.assertRaises(bridge.BridgeError):
+            bridge.load_evidence(self.write(lines))
+
+    def test_deleted_middle_line_refused(self):
+        lines = trail("req-1", PUSH)
+        del lines[1]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.load_evidence(self.write(lines))
+
+    def test_reordered_lines_refused(self):
+        lines = trail("req-1", PUSH)
+        lines[1], lines[2] = lines[2], lines[1]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.load_evidence(self.write(lines))
+
+    def test_unchained_log_refused(self):
+        # A pre-chain (legacy) log is not silently verifiable.
+        lines = [evidence_chain.entry_of(l) for l in trail("req-1", PUSH)]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.load_evidence(self.write(lines))
 
 
 class TestCli(unittest.TestCase):

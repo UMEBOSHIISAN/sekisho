@@ -58,7 +58,10 @@ stops with an error on:
 - a consumed approval for a non-git operation — its effect has no
   git-side ground truth, and inventing a record would be
   fabrication;
-- a frozen action that does not hash to the recorded digest.
+- a frozen action that does not hash to the recorded digest;
+- a broken evidence hash chain — an edited, deleted, inserted, or
+  reordered line, or a log with no chain at all (a pre-chain legacy
+  log is not silently verifiable; rotate it).
 
 Run the bridge as part of the consume path or on a short schedule.
 A record is derived from the consumption event, which precedes the
@@ -69,13 +72,17 @@ not silently.
 
 ## What it does not prove
 
-- The evidence log is append-mode, **not tamper-evident** (no hash
-  chain, no external anchor — see `../service/README.md`). The
-  bridge catches internal inconsistencies — a tampered action, a
-  duplicate consumption — but it cannot detect a wholesale
-  rewritten log. Bridged records are exactly as trustworthy as the
-  evidence file's placement outside the agent's reach; tamper
-  evidence is the canonical ledger's job (mothership).
+- The evidence log is **hash-chained**, and the bridge verifies
+  the chain before deriving anything: an edited, deleted, inserted,
+  or reordered line stops the export. What the chain cannot see is
+  a **tail truncation** (a shortened log is still a valid chain
+  prefix — detectable only against a chain head recorded outside
+  the log) and a **wholesale replacement** by someone who can
+  rewrite the entire file and re-chain it. Bridged records are
+  exactly as trustworthy as the evidence file's placement outside
+  the agent's reach, plus an external anchor for the chain head
+  where one is kept (PROTOCOL.md §11); the canonical ledger
+  (mothership) remains the deployment-grade form.
 - A record says an approval for this exact action was spent. It
   does not say the effect that landed was performed *by* the
   approval's holder — matching records to the world is the
