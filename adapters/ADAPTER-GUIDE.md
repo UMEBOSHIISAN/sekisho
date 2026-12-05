@@ -66,6 +66,18 @@ self-approval hole with extra steps. Local *denial* may still
 short-circuit. This is a host-side change, not adapter logic — the
 Hermes core PR (#164488) is the worked example.
 
+## A reference client
+
+The behaviour contract above is implemented once, as runnable
+code, in [`../client/`](../client/): echo and (status, body)
+pairing checks, redirect refusal, response caps, explicit
+credential failure, and the `TransportFailure` / `NotApproved`
+vocabulary. An adapter author can build on it instead of
+re-deriving the checklist — or read it as the checklist's worked
+example. It is a client, not an adapter for any specific host: the
+host-specific half (which hook fires, which vocabulary the answer
+folds into) stays with the adapter.
+
 ## Conformance checklist
 
 An adapter is sekisho-conformant when:
