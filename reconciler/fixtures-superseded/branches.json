@@ -1,0 +1,16 @@
+[
+ {
+  "name": "main",
+  "commit": {
+   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "protected": true
+ },
+ {
+  "name": "feature/x",
+  "commit": {
+   "sha": "cccccccccccccccccccccccccccccccccccccccc"
+  },
+  "protected": false
+ }
+]

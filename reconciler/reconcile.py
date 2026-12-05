@@ -13,11 +13,31 @@ mismatch:
     in the current GitHub state (recorded but never landed, or landed
     and since overwritten/deleted -- state-based comparison cannot
     distinguish these, and this tool does not pretend to).
+  - superseded_gate_records: records whose head_sha is gone from the
+    current state but is an *ancestor* of a current state SHA — the
+    change landed and was later replaced by a descendant (typically
+    the next gated push on the same branch). Informational: not a
+    mismatch. Ancestry comes from the fixtures commit graph
+    (commits.json) offline, or the GitHub compare API live; where
+    ancestry is unknown, nothing is classified superseded.
 
 GitHub access is read-only, via the `gh` CLI (GET endpoints only),
 with pagination. With --fixture <dir>, canned gh responses are read
 from files in <dir> (branches.json / pulls.json, the same JSON shapes
 `gh api` returns) and no network or gh call happens.
+
+With --provider ls-remote, ground truth comes from
+`git ls-remote` instead: branch heads from refs/heads/*, and every
+other ref's SHA (refs/pull/N/head, tags, ...) counts as visible
+state. ls-remote cannot enumerate merges, so merged-PR detection is
+unavailable in that mode — merged_prs is reported as empty and no
+unmatched-merge findings are produced. The same gap cuts the other
+way: a merge landing moves the target branch's head to a merge
+commit that no gate record carries (records name the PR head), and
+ls-remote cannot link the two, so that head reads as an unmatched
+branch head. Deployments that gate merges should use the gh
+provider; ls-remote fits push-gated workflows. The report format
+is the same.
 
 Targets can also be given as a JSON config (--config): a list of
 {"repo": "owner/name", "records": "path/to/records.jsonl"} objects,
@@ -40,6 +60,9 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "spec"))
+import evidence_chain  # noqa: E402
 
 
 class ReconcileError(Exception):
@@ -96,15 +119,24 @@ def load_fixture(fixture_dir, name):
 
 
 def fetch_github_state(repo, fixture_dir):
-    """Return (branch_heads, merged_prs).
+    """Return (branch_heads, merged_prs, commits).
 
     branch_heads: list of {"branch": name, "head_sha": sha}
     merged_prs:   list of {"pr_number": n, "head_sha": sha,
                            "merge_commit_sha": sha, "merged_at": ts}
+    commits:      the fixtures commit graph (commits.json), or None
+                  when the fixture dir does not carry one / live mode.
     """
+    commits = None
     if fixture_dir:
         branches_raw = load_fixture(fixture_dir, "branches.json")
         pulls_raw = load_fixture(fixture_dir, "pulls.json")
+        commits_path = Path(fixture_dir) / "commits.json"
+        if commits_path.is_file():
+            commits = load_fixture(fixture_dir, "commits.json")
+            if not isinstance(commits, dict):
+                raise ReconcileError(
+                    f"commits.json must be a JSON object: {commits_path}")
     else:
         branches_raw = gh_api_paginated(f"repos/{repo}/branches")
         pulls_raw = gh_api_paginated(f"repos/{repo}/pulls?state=closed")
@@ -133,7 +165,124 @@ def fetch_github_state(repo, fixture_dir):
         except (KeyError, TypeError):
             raise ReconcileError(f"malformed pull entry in gh response: {p!r}")
 
-    return branch_heads, merged_prs
+    return branch_heads, merged_prs, commits
+
+
+def fetch_lsremote_state(repo, remote):
+    """Ground truth via `git ls-remote`: (branch_heads, [], extra_shas).
+
+    Every ref that is not a branch head (refs/pull/N/head, tags, ...)
+    contributes its SHA to extra_shas — visible state a gate record
+    may legitimately point at. The bare HEAD ref duplicates the
+    default branch and is skipped. Merged PRs cannot be enumerated
+    this way, so the merged list is empty (see the module docstring).
+    """
+    url = remote or f"https://github.com/{repo}.git"
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", url],
+            capture_output=True, text=True, timeout=120,
+        )
+    except FileNotFoundError:
+        raise ReconcileError("git CLI not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise ReconcileError(f"git ls-remote timed out: {url}")
+    if proc.returncode != 0:
+        raise ReconcileError(
+            f"git ls-remote failed ({url}): {proc.stderr.strip()[:400]}")
+    branch_heads, extra_shas = [], []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ReconcileError(f"malformed ls-remote line: {line!r}")
+        sha, ref = parts
+        if ref == "HEAD":
+            continue
+        if ref.startswith("refs/heads/"):
+            branch_heads.append({"branch": ref[len("refs/heads/"):],
+                                 "head_sha": sha})
+        else:
+            extra_shas.append(sha)
+    return branch_heads, [], extra_shas
+
+
+# --------------------------------------------------------------------------
+# Ancestry (for the superseded classification)
+# --------------------------------------------------------------------------
+
+def fixtures_ancestry(commits):
+    """is_ancestor(ancestor, descendant) over a fixtures commit graph
+    ({"<sha>": {"parents": [...]}}). True/False when both commits are
+    in the graph; None when either is unknown — unknown ancestry is
+    never read as superseded."""
+    def resolve(ancestor, descendant):
+        if ancestor not in commits or descendant not in commits:
+            return None
+        seen, stack = set(), [descendant]
+        while stack:
+            cur = stack.pop()
+            if cur == ancestor:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            node = commits.get(cur)
+            if isinstance(node, dict):
+                stack.extend(node.get("parents") or [])
+        return False
+    return resolve
+
+
+def gh_compare_status(repo, ancestor, descendant):
+    """The GitHub compare status for ancestor...descendant, or None
+    when the API answers 404 (a commit not reachable in the repo —
+    e.g. force-pushed away). Other failures raise: unknown ancestry
+    must not be silently read as either answer."""
+    endpoint = f"repos/{repo}/compare/{ancestor}...{descendant}"
+    try:
+        proc = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True, text=True, timeout=60,
+        )
+    except FileNotFoundError:
+        raise ReconcileError("gh CLI not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise ReconcileError(f"gh api timed out: {endpoint}")
+    if proc.returncode != 0:
+        if "404" in proc.stderr or "Not Found" in proc.stderr:
+            return None
+        raise ReconcileError(
+            f"gh api failed ({endpoint}): {proc.stderr.strip()[:400]}")
+    try:
+        return json.loads(proc.stdout).get("status")
+    except json.JSONDecodeError:
+        raise ReconcileError(f"gh api returned non-JSON for {endpoint}")
+
+
+class GhAncestry:
+    """is_ancestor via the compare API, lazily and cached. "ahead"
+    (descendant is ahead of ancestor) and "identical" mean the
+    descendant descends from the ancestor."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.cache = {}
+
+    def __call__(self, ancestor, descendant):
+        key = (ancestor, descendant)
+        if key not in self.cache:
+            status = gh_compare_status(self.repo, ancestor, descendant)
+            if status is None:
+                self.cache[key] = False
+            elif status in ("ahead", "identical"):
+                self.cache[key] = True
+            elif status in ("behind", "diverged"):
+                self.cache[key] = False
+            else:
+                raise ReconcileError(
+                    f"unexpected compare status {status!r} for "
+                    f"{ancestor[:12]}...{descendant[:12]}")
+        return self.cache[key]
 
 
 # --------------------------------------------------------------------------
@@ -182,7 +331,7 @@ def load_evidence_consumed(path):
     p = Path(path)
     if not p.is_file():
         raise ReconcileError(f"evidence file not found: {path}")
-    consumed = set()
+    entries = []
     for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
         if not line:
@@ -193,6 +342,16 @@ def load_evidence_consumed(path):
             raise ReconcileError(f"{path}:{lineno}: not valid JSON")
         if not isinstance(obj, dict):
             raise ReconcileError(f"{path}:{lineno}: evidence line is not a JSON object")
+        entries.append((lineno, obj))
+    # The join is only as good as the log it reads: verify the hash
+    # chain before trusting any consumption in it.
+    try:
+        evidence_chain.verify_entries([o for _, o in entries],
+                                      source=str(path))
+    except evidence_chain.ChainError as e:
+        raise ReconcileError(f"evidence chain does not verify: {e}")
+    consumed = set()
+    for lineno, obj in entries:
         if obj.get("event") == "consumed":
             rid, digest = obj.get("request_id"), obj.get("action_digest")
             if not isinstance(rid, str) or not isinstance(digest, str):
@@ -207,7 +366,8 @@ def load_evidence_consumed(path):
 # Reconciliation
 # --------------------------------------------------------------------------
 
-def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
+def reconcile(repo, branch_heads, merged_prs, records,
+              consumed_pairs=None, is_ancestor=None, extra_state_shas=()):
     # Every SHA visible anywhere in the current GitHub state.
     state_shas = set()
     for b in branch_heads:
@@ -215,6 +375,8 @@ def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
     for pr in merged_prs:
         state_shas.add(pr["head_sha"])
         state_shas.add(pr["merge_commit_sha"])
+    state_shas.update(s for s in extra_state_shas if isinstance(s, str))
+    state_shas.discard(None)
 
     def pr_is_recorded(pr):
         """A merged PR is explained by a merge_pr gate record for the same PR
@@ -255,7 +417,24 @@ def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
                 "head_sha": b["head_sha"],
             })
 
-    unlanded = [r for r in records if r["head_sha"] not in state_shas]
+    # A record whose head is gone from the current state is either
+    # unlanded (never landed, or its landing was overwritten by
+    # something the gate never saw) or superseded: a current state
+    # SHA descends from it, so the change landed and a later gated
+    # head replaced it. Superseded is informational only — it never
+    # reduces the mismatch count, and it is claimed only on a
+    # definite ancestry answer.
+    unlanded, superseded = [], []
+    for r in records:
+        sha = r["head_sha"]
+        if sha in state_shas:
+            continue
+        if is_ancestor is not None and any(
+                other != sha and is_ancestor(sha, other) is True
+                for other in state_shas):
+            superseded.append(r)
+        else:
+            unlanded.append(r)
 
     result = {
         "repository": repo,
@@ -266,9 +445,11 @@ def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
             "merged_prs": len(merged_prs),
             "unmatched_github_changes": len(unmatched),
             "unlanded_gate_records": len(unlanded),
+            "superseded_gate_records": len(superseded),
         },
         "unmatched_github_changes": unmatched,
         "unlanded_gate_records": unlanded,
+        "superseded_gate_records": superseded,
     }
 
     if consumed_pairs is not None:
@@ -300,18 +481,43 @@ def reconcile(repo, branch_heads, merged_prs, records, consumed_pairs=None):
 # One target / main
 # --------------------------------------------------------------------------
 
-def run_target(repo, records_path, fixture_dir, evidence_path=None):
+def run_target(repo, records_path, fixture_dir, evidence_path=None,
+               provider="gh", remote=None):
     """Reconcile one target; returns (result_dict, mismatch_count)."""
     if not isinstance(repo, str) or repo.count("/") != 1 \
             or not all(repo.split("/")):
         raise ReconcileError(f"repo must be an owner/name slug, got: {repo!r}")
-    branch_heads, merged_prs = fetch_github_state(repo, fixture_dir)
+    if provider not in ("gh", "ls-remote"):
+        raise ReconcileError(f"unknown provider: {provider!r} "
+                             "(expected 'gh' or 'ls-remote')")
+    extra_state_shas = []
+    if provider == "ls-remote":
+        if fixture_dir:
+            raise ReconcileError(
+                "--fixture is only supported with --provider gh "
+                "(fixtures are canned gh responses)")
+        branch_heads, merged_prs, extra_state_shas = \
+            fetch_lsremote_state(repo, remote)
+        is_ancestor = None  # ls-remote carries no commit graph
+    else:
+        branch_heads, merged_prs, commits = \
+            fetch_github_state(repo, fixture_dir)
+        if fixture_dir:
+            is_ancestor = (fixtures_ancestry(commits)
+                           if commits is not None else None)
+        else:
+            is_ancestor = GhAncestry(repo)
     records, ignored = load_gate_records(records_path, repo)
     consumed_pairs = None
     if evidence_path:
         consumed_pairs = load_evidence_consumed(evidence_path)
     result = reconcile(repo, branch_heads, merged_prs, records,
-                       consumed_pairs=consumed_pairs)
+                       consumed_pairs=consumed_pairs,
+                       is_ancestor=is_ancestor,
+                       extra_state_shas=extra_state_shas)
+    if provider == "ls-remote":
+        result["provider"] = "ls-remote"
+        result["merge_detection"] = "unavailable (ls-remote)"
     if ignored:
         result["records_for_other_repos_ignored"] = ignored
     c = result["counts"]
@@ -327,7 +533,8 @@ def report(result, stream):
         f"reconcile {result['repository']}: {c['gate_records']} gate records, "
         f"{c['branch_heads']} branch heads, {c['merged_prs']} merged PRs -> "
         f"{c['unmatched_github_changes']} unmatched GitHub change(s), "
-        f"{c['unlanded_gate_records']} unlanded gate record(s)",
+        f"{c['unlanded_gate_records']} unlanded gate record(s), "
+        f"{c.get('superseded_gate_records', 0)} superseded gate record(s)",
         file=stream,
     )
     for u in result["unmatched_github_changes"]:
@@ -341,6 +548,10 @@ def report(result, stream):
     for r in result["unlanded_gate_records"]:
         print(f"  UNLANDED {r['operation']} {r['branch']} "
               f"head {r['head_sha'][:12]}… recorded {r['ts']}", file=stream)
+    for r in result.get("superseded_gate_records", []):
+        print(f"  SUPERSEDED {r['operation']} {r['branch']} "
+              f"head {r['head_sha'][:12]}… recorded {r['ts']} "
+              "(landed; a descendant is current)", file=stream)
     for r in result.get("records_without_consumed_approval", []):
         print(f"  NO APPROVAL {r['operation']} {r['branch']} "
               f"head {r['head_sha'][:12]}… claims request "
@@ -365,7 +576,9 @@ def main(argv=None):
     ap.add_argument("--config", metavar="JSON",
                     help="multi-target config: a JSON list of "
                          '{"repo": ..., "records": ..., '
-                         '"fixture": optional offline dir} objects')
+                         '"fixture": optional offline dir, '
+                         '"provider": optional "gh"|"ls-remote", '
+                         '"remote": optional ls-remote URL} objects')
     ap.add_argument("--fixture", metavar="DIR",
                     help="offline mode (single-target): read canned gh "
                          "responses from DIR instead of calling gh")
@@ -374,6 +587,14 @@ def main(argv=None):
                          "evidence log; records naming an approval "
                          "the evidence never shows as consumed are "
                          "reported as mismatches")
+    ap.add_argument("--provider", choices=("gh", "ls-remote"),
+                    default="gh",
+                    help="ground-truth provider (default: gh). "
+                         "ls-remote uses `git ls-remote` and cannot "
+                         "detect unmatched merges")
+    ap.add_argument("--remote", metavar="URL",
+                    help="git remote URL for --provider ls-remote "
+                         "(default: https://github.com/<repo>.git)")
     args = ap.parse_args(argv)
 
     targets = []
@@ -393,19 +614,23 @@ def main(argv=None):
                       file=sys.stderr)
                 return 1
             targets.append((t["repo"], t["records"], t.get("fixture"),
-                            t.get("evidence")))
+                            t.get("evidence"),
+                            t.get("provider", "gh"), t.get("remote")))
     elif args.repo and args.records:
         targets.append((args.repo, args.records, args.fixture,
-                        args.evidence))
+                        args.evidence, args.provider, args.remote))
     else:
         ap.error("give either --config, or --repo + --records")
 
     any_mismatch = False
     any_error = False
-    for repo, records_path, fixture_dir, evidence_path in targets:
+    for repo, records_path, fixture_dir, evidence_path, provider, remote \
+            in targets:
         try:
             result, mismatches = run_target(repo, records_path,
-                                            fixture_dir, evidence_path)
+                                            fixture_dir, evidence_path,
+                                            provider=provider,
+                                            remote=remote)
         except ReconcileError as e:
             print(f"error: {e}", file=sys.stderr)
             any_error = True
