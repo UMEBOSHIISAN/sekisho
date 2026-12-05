@@ -51,7 +51,11 @@ agent-controlled bytes, the agent can lie to the keeper's eyes:
 homoglyphs, bidirectional text controls, truncated paths. Hence
 PROTOCOL.md §8: rendering is authority-side, from canonical fields,
 with confusables escaped. A request whose display text cannot be
-rendered safely is refused, not shown raw.
+rendered safely is refused, not shown raw. These are requirements on
+the authority's rendering layer: the reference approval service
+performs no confusable-escaping of its own — it verifies the digest
+of the action it is given and serves the record as data — so a
+deployment's decision surface is where the rule binds.
 
 ## 3. Normalization bugs are approval bugs
 
@@ -59,8 +63,9 @@ A digest binds an approval to an action only if canonicalization is
 exact. A separator-based HMAC over newline-joined fields has already
 collided in production elsewhere (two different argument sets, one
 valid signature). sekisho therefore digests **RFC 8785 (JCS)
-canonical JSON**, restricts numbers in actions to integers, and ships
-conformance vectors (`spec/digest-vectors.json`) that implementations
+canonical JSON**, restricts numbers in actions to integers within
+±(2^53−1) — the range every implementation serializes identically —
+and ships conformance vectors (`spec/digest-vectors.json`) that implementations
 must pass: same action → same digest, different action → different
 digest.
 
@@ -70,7 +75,11 @@ If the ledger is restored from backup, consumed approvals must not
 come back to life. PROTOCOL.md §11: on restore, all pre-restore
 approvals are void; consume is a compare-and-swap against the
 append-only ledger; the hash-chain anchor lives outside the ledger so
-a rolled-back ledger is detectable.
+a rolled-back ledger is detectable. That is the rule for the
+canonical ledger (mothership). The reference service's built-in store
+is weaker and says so: an in-memory compare-and-swap plus an
+append-mode evidence log with no hash chain and no external anchor —
+evidence, not tamper evidence.
 
 ## 5. Detection is bounded by coverage
 
@@ -82,6 +91,14 @@ detection window. `COVERAGE.md` exists to make each deployment state,
 per exit, what is gated, what is merely recorded, and what is out of
 scope entirely. A path not in the table is not covered, however the
 demo went.
+
+The records the reconciler trusts are claims too. A record is only
+as good as its writer: records must be written on the authority side
+(intent-before-effect), because whoever can write the records file
+can also forge a record that "explains" a bypass. Records that carry
+the approval's `request_id` and `action_digest` can be joined back
+against the evidence log; a record with no corresponding approval is
+itself a finding a deployment should look for.
 
 ## 6. Level 1 is bypassable — by design, and said out loud
 

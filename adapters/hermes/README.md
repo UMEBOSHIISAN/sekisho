@@ -47,9 +47,13 @@ extracted from: the primary profile's deletion-class terminal
 commands are routed to a local approval service whose decision
 surface is the keeper's pre-existing approval queue. Acceptance was
 run through the real profile path: no decision → the full timeout
-elapsed and the command was blocked, target intact; deny → blocked,
-target intact; approve → executed; the local smart approver was not
-the final approver in any of the three.
+elapsed and the host denied the command, the target untouched;
+deny → the host denied the command, the target untouched;
+approve → executed; the local smart approver was not the final
+approver in any of the three. (The service withholds approval; the
+host is the cooperating client that does not run the command
+without it — that distinction is the Level 1 claim, stated in
+`docs/HARDNESS.md`.)
 
 ## Known limits (disclosed, not discovered later)
 
