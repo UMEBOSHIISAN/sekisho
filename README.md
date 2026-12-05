@@ -1,3 +1,5 @@
+English | [日本語](README.ja.md)
+
 # sekisho
 
 <p align="center">
@@ -7,16 +9,20 @@
   </picture>
 </p>
 
-**A checkpoint for AI agents.** Every *gated* exit stops, shows its
-papers, and waits for the keeper.
+**A checkpoint for AI agents.** Before an agent may do anything
+that changes the outside world — push code, merge a pull request,
+delete files, send a message — it has to stop at a gate, say
+exactly what it is about to do, and wait.
 
-An agent's exits — the pushes, merges, deletions, and sends that
-change the outside world — are frozen into a canonical action,
-digested, and held at a gate. Nothing on the gated path passes until
-an approval authority that lives **outside the agent's trust domain**
-has approved that exact digest, exactly once. Whatever slips past
-anyway is caught after the fact by an independent reconciler
-comparing the gate's records against the world's actual state.
+Nothing on the gated path goes ahead until an **approval
+authority** — a service that lives **outside the agent's trust
+domain** (a different host, OS identity, or credentials, so the
+agent cannot approve its own actions) — has approved one exact
+written-down description of the action, called its *digest*,
+exactly once. And whatever slips past the gate anyway is caught
+afterwards by an independent **reconciler**: a separate checker
+that compares what the gate recorded against what actually
+happened in the world.
 
 The claim is **detectability, not prevention** — and the threat model
 is part of the product.
@@ -27,38 +33,128 @@ is part of the product.
 
 ## Concepts in 60 seconds
 
+**In one sentence:** an agent must stop before it changes the
+outside world, show exactly what it is about to do, and wait for
+someone outside its control to approve that exact thing — and
+afterwards, an independent checker compares what happened against
+what was approved.
+
+Three roles, and one helper:
+
 - **Traveler** — the agent. Untrusted: it may be compromised,
   prompt-injected, or simply wrong. It holds no approval keys.
-- **Gate** — the mechanism at the exit. It does not judge; it makes
-  judgment unavoidable by stopping the action and asking.
-- **Keeper** — the human (or an authority the human configured) who
-  decides. The only role that can say "pass" or "stop".
+- **Gate** — the checkpoint mechanism at the exit. It does not
+  judge; it makes judgment unavoidable by stopping the action and
+  asking.
+- **Keeper** — the human (or an authority the human configured)
+  who decides. The only role that can say "pass" or "stop".
+- **Adapter** — the small piece of code inside the agent's world
+  that stops at the gate and asks on the agent's behalf. It holds
+  no keys and makes no decisions; it only translates.
 
-The lifecycle is one line:
+"Outside the agent's control" has a precise form here: the
+**trust domain** is everything the agent itself can reach or
+change. The approval authority lives outside it, so the agent
+cannot approve itself or rewrite the decision record.
+
+Five words this repo uses precisely:
+
+- **Freeze** — write an action down in full, fixed detail (which
+  repository, which branch, which exact commit) *before* doing it,
+  so the thing that gets approved is the thing that runs.
+- **Digest** — a fingerprint of the frozen action: a SHA-256 hash
+  of the action written in a standard form. Change any detail and
+  the fingerprint changes, so an approval issued for one digest
+  cannot be spent on a different action.
+- **Consume** — spend an approval. The moment an action is
+  allowed to run, its approval is marked used — before the action
+  runs — and it can never be used again.
+- **Reconciler** — a separate, read-only checker that later
+  compares the gate's records against the world's actual state,
+  and reports anything that happened with no matching approval
+  (and anything approved that never happened).
+- **Fail-closed** — when anything goes wrong (no answer in time,
+  the authority is down, the fingerprints don't match, the
+  configuration is broken), the answer is "no" and the action does
+  not run. sekisho never fails open.
+
+The lifecycle of one gated action is one line:
 
 ```
 freeze → decision → consume → effect → receipt → verification
 ```
 
-The agent's adapter **freezes** the exact action it is about to
-perform (repository, branch, head SHA, …) and digests it — SHA-256
-over RFC 8785 canonical JSON. The keeper's **decision** is bound to
-that digest and recorded exactly once. The executor **consumes** the
-approval exactly once, *before* the effect runs (intent before
-effect), and records a **receipt**. An independent **verification**
-(read-back against the world, and the reconciler) is the only thing
-that completes the lifecycle — a receipt alone never does.
-(Exactly-once is scoped precisely in PROTOCOL.md §3: within the
-approval service's process lifetime, for clients that call consume;
-§12's restore rule is what keeps a restart from reviving a spent
-approval in a full deployment.)
+The adapter **freezes** the action and computes its digest —
+SHA-256 over RFC 8785 canonical JSON, a standard way of writing
+JSON so that the same action always produces the same bytes. The
+keeper's **decision** approves or refuses that digest, and is
+recorded exactly once. The executor **consumes** the approval
+exactly once, *before* the effect runs (intent before effect), and
+records a **receipt** saying what happened. An independent
+**verification** — reading the world back, and the reconciler — is
+the only thing that completes the lifecycle; a receipt alone never
+does. ("Exactly once" is scoped precisely in PROTOCOL.md §3:
+within the approval service's process lifetime, for clients that
+call consume; the restore rule in §11 is what keeps a restart or
+a restored backup from reviving a spent approval in a full
+deployment.)
 
 Hardness is stated, not implied (see `docs/HARDNESS.md`): **Level 1**
 is measurement and evidence — a bypass is possible, and shows up in
-reconciliation; it is never called enforcement. **Level 2** is a
-privilege-separated executor that holds the credentials so the agent
+reconciliation; it is never called enforcement. **Level 2** adds a
+privilege-separated executor that holds the credentials, so the agent
 cannot perform the effect itself. The guarantee extends **only to
 traffic that passes through the gate** (`docs/COVERAGE.md`).
+
+## Walkthrough: what happens when an agent tries to push
+
+The demo in the Quickstart below runs exactly this loop. Here it
+is slowly, for one `git push`:
+
+1. **The agent reaches the exit.** Its adapter intercepts the
+   push: repository `example-org/example-repo`, branch
+   `feature/demo`, head commit `abc123…`, not a force push.
+2. **Freeze.** The adapter writes those facts down as the action —
+   `{"method": "git", "name": "push", "arguments": {…}}` — and
+   computes the digest. From here on, *this* push is the only one
+   that can be approved; change the branch or the commit and it is
+   a different action with a different digest.
+3. **Ask.** The adapter sends the frozen action to the approval
+   service and waits. Nothing has happened in the world yet — the
+   push has not run. The request carries a deadline (10 minutes in
+   the reference default) and the choices on offer: `once` or
+   `deny`.
+4. **Decide.** The request shows up on the keeper's decision
+   surface, rendered from the frozen fields — repository, branch,
+   head SHA — not from anything the agent wrote about itself. The
+   keeper picks `once` (approve this one execution) or `deny`. The
+   decision is tied to the request and its digest, and can be
+   recorded exactly once.
+5. **Consume.** The adapter hears the decision and spends the
+   approval. The spending — and the gate record the reconciler
+   will later check — is written down *before* the push runs, so a
+   crash cannot leave an approval half-spent and reusable. (In a
+   real deployment the gate record is written on the authority
+   side, where the agent cannot forge or rewrite it.)
+6. **Effect.** The push runs, exactly as frozen. The branch lands
+   at the frozen head SHA.
+7. **Receipt.** The executor records the outcome — success,
+   failure, or unknown — tied to the same action and digest.
+8. **Verification.** Later, the reconciler compares the record
+   against GitHub's actual state. This push is explained, so it
+   matches. A push with no record would be flagged as an unmatched
+   change: the alarm, working as intended.
+
+Two ways this ends with nothing happening — both are the design
+working, not failing:
+
+- **Nobody decides in time.** The request expires at its deadline
+  and the push never runs. An expired approval cannot be revived;
+  the agent must freeze and ask again.
+- **The keeper denies — or the service is unreachable, or the
+  digest doesn't match.** The push never runs. A refusal and a
+  failure are recorded as different things, because they have
+  different fixes.
 
 ## Quickstart
 
@@ -130,7 +226,75 @@ must carry the JSON content type, which a web page's cross-origin
 literal, which a DNS-rebinding name is not — but that is exposure
 reduction, not authentication.)
 
-### 2. Configuration reference
+### 2. Your first approval, click by click
+
+Step 1 started the service with the bundled `local` decision
+surface. Here is what deciding looks like from the keeper's chair,
+using the demo agent as the agent that asks. (This walkthrough
+uses the demo's illustrative tokens so both terminals share them;
+for anything real, go back to the random tokens in step 1.)
+
+1. In terminal 1, start the service as in step 1, but with the
+   demo tokens. (If the service from step 1 is still running, stop
+   it first with Ctrl-C — one service per port.)
+
+   ```bash
+   cd service
+   export SEKISHO_AGENT_TOKEN="demo-agent-token"
+   export SEKISHO_OPERATOR_TOKEN="demo-operator-token"
+   cp config.example.json config.json
+   python3 server.py --config config.json
+   ```
+
+   Leave it running in the foreground.
+
+2. Open `http://127.0.0.1:8931/ui` in a browser. The page heading
+   reads "sekisho checkpoint", and it asks for an operator token.
+
+3. Type `demo-operator-token` into the **Operator token** field
+   and click **Load pending**. The page answers "No pending
+   requests." — the gate is up, and nobody is waiting yet.
+
+4. In terminal 2, from the repository root, ask as the agent:
+
+   ```bash
+   python3 examples/demo_agent.py run \
+     --endpoint http://127.0.0.1:8931 \
+     --token "demo-agent-token" \
+     --sandbox /tmp/sekisho-sandbox \
+     --records /tmp/sekisho-gate-records.jsonl
+   ```
+
+   It prints `request demo-… submitted, digest …, waiting…` and
+   waits. The push has *not* happened.
+
+5. Back in the browser, click **Load pending** again. The waiting
+   request appears as a box showing the frozen action as JSON — a
+   `git push` of branch `feature/demo` at a fixed head SHA, with
+   `force: false` — its digest, its deadline, and one button per
+   choice on offer: **once** and **deny**.
+
+6. Click **once**. The decision is recorded — this exact action,
+   one single time — and the box disappears when the list reloads.
+   A recorded decision cannot be edited or recorded twice; to
+   change the outcome, the action would have to be frozen and
+   asked again as a new request. (Clicking **deny** instead
+   refuses it, and the agent reports that the push does not
+   happen.)
+
+7. Watch terminal 2: the agent sees the decision, consumes the
+   approval, writes its gate record, and only then lands the
+   effect — it prints `effect landed: feature/demo at …`, and a
+   `pushed.txt` file appears in `/tmp/sekisho-sandbox`.
+
+The demo agent waits about 60 seconds for a decision, so have the
+page open before step 4. If it gives up first, your click is still
+recorded — run the agent again and it picks the decision up, as
+long as the request itself (120 seconds) has not expired. And if
+nobody clicks at all, the request expires and the agent reports
+`no decision arrived: the push does NOT happen (fail-closed)`.
+
+### 3. Configuration reference
 
 Config is a single JSON file (`--config`). The key set is **closed**:
 an unknown key, a malformed file, or an invalid combination is a
@@ -162,7 +326,7 @@ the canonical authority ledger is
 [mothership](https://github.com/UMEBOSHIISAN/mothership), replaceable
 behind the same protocol.
 
-### 3. Reconcile your own repository
+### 4. Reconcile your own repository
 
 The reconciler compares **gate records** against GitHub's actual
 state and reports both directions of mismatch. It is read-only and
