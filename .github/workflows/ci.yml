@@ -18,9 +18,15 @@ jobs:
         run: python3 -m unittest discover -s service/tests
       - name: Reference client tests
         run: python3 -m unittest discover -s client/tests
+      - name: Evidence bridge tests
+        run: python3 -m unittest discover -s bridge/tests
       - name: Reconciler self-test (incl. bypass detection)
         run: bash reconciler/run_selftest.sh
       - name: Demo loop (freeze -> approve -> execute -> reconcile)
         run: bash examples/run_demo.sh
+      - name: Example wrapper tests
+        run: python3 -m unittest discover -s examples/tests
+      - name: Conformance kit self-test (passes reference, fails broken fixture)
+        run: bash conformance/run_selftest.sh
       - name: EN/JA parity, test counts, Python 3.9 grammar
         run: python3 scripts/check_parity.py
