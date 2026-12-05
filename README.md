@@ -6,22 +6,28 @@ English | [日本語](README.ja.md)
   <img src="docs/assets/logo-main.webp" alt="sekisho — a checkpoint for AI agents" width="420">
 </p>
 
+<p align="center">
+  <a href="https://github.com/UMEBOSHIISAN/sekisho/actions/workflows/ci.yml"><img src="https://github.com/UMEBOSHIISAN/sekisho/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+</p>
+
 **A checkpoint for AI agents.** Before an agent may do anything
 that changes the outside world — push code, merge a pull request,
 delete files, send a message — it has to stop at a gate, say
 exactly what it is about to do, and wait. A human then approves
-that exact action — or stops it — before anything takes effect.
-The agent cannot approve itself.
+that exact action — or stops it — before it takes effect on
+that path. The agent cannot approve itself.
 
 Nothing on the gated path goes ahead until an **approval
 authority** — a service that lives **outside the agent's trust
 domain** (a different host, OS identity, or credentials, so the
 agent cannot approve its own actions) — has approved one exact
 written-down description of the action, called its *digest*,
-exactly once. And whatever slips past the gate anyway is caught
-afterwards by an independent **reconciler**: a separate checker
-that compares what the gate recorded against what actually
-happened in the world.
+exactly once. And whatever slips past the gate anyway can be
+detected afterwards — within the reconciler's coverage — by an
+independent **reconciler**: a separate checker that compares
+what the gate recorded against what actually happened in the
+world.
 
 The claim is **detectability, not prevention** — and the threat model
 is part of the product.
@@ -75,7 +81,9 @@ Five words this repo uses precisely:
 - **Fail-closed** — when anything goes wrong (no answer in time,
   the authority is down, the fingerprints don't match, the
   configuration is broken), the answer is "no" and the action does
-  not run. sekisho never fails open.
+  not run. The service and the reference client in this repo are
+  built to that rule: on the paths they cover, they never fail
+  open.
 
 The lifecycle of one gated action is one line:
 
@@ -120,9 +128,8 @@ is slowly, for one `git push`:
    a different action with a different digest.
 3. **Ask.** The adapter sends the frozen action to the approval
    service and waits. Nothing has happened in the world yet — the
-   push has not run. The request carries a deadline (10 minutes in
-   the reference default) and the choices on offer: `once` or
-   `deny`.
+   push has not run. The request carries a deadline (120 seconds
+   in the demo) and the choices on offer: `once` or `deny`.
 4. **Decide.** The request shows up on the keeper's decision
    surface, rendered from the frozen fields — repository, branch,
    head SHA — not from anything the agent wrote about itself. The
@@ -157,8 +164,9 @@ working, not failing:
 
 ## Quickstart
 
-Prerequisites: `git`, `bash`, `curl`, and Python 3 (3.9 or newer;
-CI runs 3.12). Everything in this repo is Python standard library
+Prerequisites: `git`, `bash`, `curl`, and Python 3 (3.9 or newer —
+every source file is grammar-checked against Python 3.9 by
+`scripts/check_parity.py`; CI runs 3.12). Everything in this repo is Python standard library
 only — there is nothing to install. (The one external tool is the
 `gh` CLI, and only for *live* reconciliation against GitHub; the
 demo and the tests do not need it. "Run it for real" below also
@@ -183,6 +191,39 @@ keeper approves through the operator API, the agent consumes the
 approval and lands the effect — then the reconciler verifies the
 record against the world, twice: clean, and with a deliberate
 unrecorded merge added, which it must (and does) catch.
+
+One honesty note: in the demo a single process plays both the
+agent and the recorder — the gate record the reconciler checks was
+written by the demo agent itself, so this step shows the *shape*
+of the loop, not its trust placement. In a deployment the record
+is written on the authority side, where the agent cannot forge or
+rewrite it (§4 below, and `reconciler/README.md`).
+
+<details>
+<summary>Full demo transcript (captured 2026-12-06)</summary>
+
+```console
+$ bash examples/run_demo.sh
+--- 1. start the approval service ---
+service up on 127.0.0.1:18931
+--- 2. the agent freezes a push and asks ---
+--- 3. the keeper decides (operator API) ---
+pending request demo-78b780e97da3af78 (digest 9e4413cfb58a893a…)
+keeper approved this one execution
+--- 4. the agent consumes and lands the effect ---
+request demo-78b780e97da3af78 submitted, digest 9e4413cfb58a893a…, waiting…
+decided: once by demo-keeper
+approval consumed (exactly once)
+effect landed: feature/demo at 3d1a90d5f89e… (gate record written first)
+--- 5. reconcile: the landed push is explained (exit 0) ---
+reconcile example-org/example-repo: 1 gate records, 1 branch heads, 0 merged PRs -> 0 unmatched GitHub change(s), 0 unlanded gate record(s)
+--- 6. reconcile: an unrecorded merge MUST be detected (exit 2) ---
+reconcile example-org/example-repo: 1 gate records, 1 branch heads, 1 merged PRs -> 1 unmatched GitHub change(s), 0 unlanded gate record(s)
+  UNMATCHED merged PR #99 (head 999999999999…, merged 2026-01-05T11:00:00Z)
+DEMO PASS: freeze -> approve -> execute -> reconcile, and the planted bypass was caught
+```
+
+</details>
 
 ## Run it for real
 
@@ -307,6 +348,7 @@ run degraded. That is a feature (PROTOCOL.md §6), not a bug.
 | `agent_token_env` | — | *Name* of the env var holding the agent token. |
 | `operator_token_env` | — | *Name* of the env var holding the operator token. Required unless `allow_unauthenticated`. |
 | `allow_unauthenticated` | `false` | Tokenless mode. Loopback bind only, and conflicts with configured tokens — both are startup errors. |
+| `allow_persistent_choices` | `false` | Requests offering the persistent choices `session`/`always` are refused at intake (400) unless this opt-in is set: a stored grant re-used later bypasses the authority (PROTOCOL.md §4). Independently of this setting, the keeper can always record `deny`, even if the agent did not offer it. |
 | `surface` | `{"kind": "local"}` | Where decisions come from; see below. |
 | `evidence_path` | `"evidence.jsonl"` | Evidence log (append-mode; not tamper-evident — see `service/README.md`), relative to the service's working directory. Must be a non-empty string and writable at startup, or the service refuses to start. |
 
@@ -315,7 +357,7 @@ Decision surfaces (`surface.kind`):
 | Kind | Extra keys | Behaviour |
 | --- | --- | --- |
 | `local` | — | Decisions via this service's operator API / web queue (bundled default). |
-| `http-queue` | `base_url` (required; https outside loopback), `key_env` (env var holding the queue API key, optional), `tool` (label attached to enqueued requests, default `"sekisho"`) | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Point this at a chat, watch, or phone approval queue you already run. |
+| `http-queue` | `base_url` (required; https outside loopback), `key_env` (env var holding the queue API key, optional), `tool` (label attached to enqueued requests, default `"sekisho"`) | Requests are enqueued on an external queue API (`POST/GET {base_url}/approvals[/{id}]`); its `allow` folds to the single-use choice `once`, `deny` to `deny`. A queue failure degrades to expiry, never to an approval. Approval material that does not fit the queue's fields is never truncated to fit — the request is not enqueued and expires undecided. Point this at a chat, watch, or phone approval queue you already run. |
 | `none` | — | No surface: every request expires undecided, and the operator API refuses decisions. Demonstrates fail-closed. |
 
 Pending state is in memory: restarting the service drops pending
@@ -386,11 +428,13 @@ conducted for this project could find, is the combination:
 | --- | --- |
 | `spec/PROTOCOL.md` | The protocol, frozen at v1: lifecycle (freeze → decision → consume → receipt → independent verification), digest rules with conformance vectors (`digest-vectors.json`, `jcs.py`), fail-closed rules, the restore rule, and the correspondence table with the WIMSE tool-call-proof draft. |
 | `service/` | Reference approval service (Python stdlib): pending store, pluggable decision surfaces (bundled local queue; a generic http-queue surface for the chat/watch/phone queue you already run), separate ask/answer credentials, append-mode evidence log. |
+| `client/` | Hardened reference client (Python stdlib): the adapter guide's checklist as runnable code — echo and (status, body) pairing checks, redirect refusal, response caps, explicit credential failure — plus `run_gated`, the whole freeze → ask → consume → effect loop around one call. |
 | `reconciler/` | Read-only reconciler: gate records vs. the git host's actual state, both directions of mismatch, exit codes 0/2/1, config-driven multi-target runs, pagination. Ships with a self-test whose central case is a **deliberate bypass that must be detected**. |
 | `adapters/` | The adapter guide (the thinness rules) and the Hermes adapter conformance notes — the reference implementation lives upstream as NousResearch/hermes-agent PRs [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489), not as a fork here. |
 | `docs/THREAT-MODEL.md` | Rubber-stamping, injection through the approval screen, normalization bugs, ledger rollback, TOCTOU, persistence-grant leaks — and what the design does and does not do about each. |
 | `docs/HARDNESS.md` | Level 1 is measurement and evidence, and may not be called enforcement. Level 2 is a privilege-separated executor. Platform rulesets are a backstop on a separate axis. |
 | `docs/COVERAGE.md` | The guarantee extends only to traffic that passes through the gate. A template for stating coverage per agent and per exit — including the paths that are *not* covered. |
+| `docs/CLAIMS.md` | The claims register: every public claim this repo makes, the evidence command that backs it, and the scope it holds in. |
 | `examples/` | The demo loop above. |
 
 ## What this is not
@@ -472,16 +516,23 @@ category is referenced in positioning only. See `spec/PROTOCOL.md`
 ## Tests
 
 ```bash
-python3 spec/check_vectors.py                    # digest conformance
-python3 -m unittest discover -s service/tests    # 47 tests
+python3 spec/check_vectors.py                    # digest-profile conformance
+python3 -m unittest discover -s service/tests    # 58 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
-Expected: the vector check prints its OK line, the unit tests report
-`OK` (47 tests), the self-test ends with `SELFTEST PASS`, and the
-demo ends with `DEMO PASS`. These are exactly the four commands CI
-runs.
+Expected: the vector check ends with `14/14 vectors ok` (8 positive,
+6 negative), the unit tests report `OK` (58 tests), the self-test
+ends with `SELFTEST PASS`, and the demo ends with `DEMO PASS`.
+These are exactly the four commands CI runs.
+
+Two more suites are not yet wired into CI:
+
+```bash
+python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
+```
 
 ## License
 

@@ -1,0 +1,110 @@
+# Claims register
+
+[English](CLAIMS.md) | [日本語](CLAIMS.ja.md)
+
+Every public claim this repository makes, the evidence that backs
+it, and the scope it holds in. If a claim outruns its evidence,
+that is a bug — see `CONTRIBUTING.md`. Claims are re-checked when
+the code or the docs change; the commands below are the check.
+
+## Binding and single use
+
+**Claim.** An approval is bound to one exact action (its digest)
+and can be consumed exactly once, before the effect and before
+the deadline; a denial cannot be consumed at all.
+
+**Evidence.** `python3 -m unittest discover -s service/tests` —
+the fail-closed set covers digest mismatch, double decision,
+double consume, consume-before-decision, consume-after-deadline,
+and consume of a denial.
+
+**Scope.** The reference service, with a client that follows the
+protocol. The service cannot control a client that ignores it —
+that is what reconciliation is for.
+
+## Fail-closed behaviour
+
+**Claim.** On the paths they cover, the reference service and the
+reference client never fail open: no decision in time, a down
+authority, a mismatched echo, a broken configuration, or an
+unresolvable credential all end in refusal, not approval.
+
+**Evidence.** The service suite above, plus
+`python3 -m unittest discover -s client/tests` (broken-stub
+binding checks: wrong echoed digest, mismatched bodies, redirect
+and oversize refusals).
+
+**Scope.** The components in this repo. An adapter or deployment
+can still fail open in its own half; the adapter guide's
+checklist exists to prevent exactly that.
+
+## Digest interoperability
+
+**Claim.** The digest profile (RFC 8785 JCS + SHA-256 over a
+fixed five-key object) is reproducible by an independent
+implementation.
+
+**Evidence.** `python3 spec/check_vectors.py` — 14/14 vectors
+(8 positive, 6 negative). The vectors are data
+(`spec/digest-vectors.json`), so another implementation can check
+itself without running this code.
+
+**Scope.** The digest profile only. Conformance with the WIMSE
+tool-call-proof draft is *not* claimed (PROTOCOL.md §9).
+
+## Detection after the fact
+
+**Claim.** The reconciler detects changes that landed without a
+matching gate record, and gate records whose effect never landed,
+for the shapes its providers can see.
+
+**Evidence.** `bash reconciler/run_selftest.sh` — fixture worlds
+covering a clean landing, an unrecorded merge, a direct push, a
+swapped branch head, a wrong-branch record, superseded pushes, a
+recorded merge, and a closed-unmerged PR.
+
+**Scope.** Detection, not prevention (Level 1,
+`docs/HARDNESS.md`). A superseded push is reported as unlanded
+indefinitely — known behaviour, stated in
+`reconciler/README.md`. Shapes outside the providers' view are
+outside the claim.
+
+## The demo loop
+
+**Claim.** The full loop — freeze, approve, consume, effect,
+reconcile, and detection of a planted bypass — runs end to end.
+
+**Evidence.** `bash examples/run_demo.sh` ends with `DEMO PASS`.
+
+**Scope.** A loopback sandbox. The demo agent writes its own gate
+record, so the demo shows the loop's shape, not its trust
+placement; in a deployment the record is written on the authority
+side.
+
+## Platform floor
+
+**Claim.** Everything runs on Python 3.9 or newer, standard
+library only.
+
+**Evidence.** `python3 scripts/check_parity.py` — every source
+file parses under the 3.9 grammar and defers `X | Y` annotations;
+no third-party imports exist in the tree.
+
+**Scope.** Grammar and import level. CI executes the suites on
+Python 3.12; the 3.9 floor is checked mechanically, not by a 3.9
+interpreter in CI.
+
+## The gap this fills
+
+**Claim.** As of December 2026, no shipped product was found that
+combines an out-of-domain approval authority, a digest-bound
+single-use approval, and independent after-the-fact
+reconciliation.
+
+**Evidence.** Two independent landscape surveys by the maintainer
+(December 2026), each run against the field's shipped products
+and drafts.
+
+**Scope.** A negative finding, time-stamped: "none found by these
+surveys", not "none exists". The surveys are the maintainer's
+research notes and are not part of this repository.

@@ -6,13 +6,18 @@
   <img src="docs/assets/logo-main.webp" alt="sekisho — AI エージェントのための関所" width="420">
 </p>
 
+<p align="center">
+  <a href="https://github.com/UMEBOSHIISAN/sekisho/actions/workflows/ci.yml"><img src="https://github.com/UMEBOSHIISAN/sekisho/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+</p>
+
 **AI エージェントのための関所。** エージェントが外の世界を変える
 こと — コードの push、プルリクエストのマージ、ファイルの削除、
 メッセージの送信 — をする前に、エージェントはゲートで止まり、
 自分がまさにやろうとしていることを正確に申告して、待たなければ
-なりません。そして、その行為が実行される前に、人間がその正確な
-内容を承認するか、止めるかを決めます。エージェントが自分で承認
-することはできません。
+なりません。そして、その経路では、その行為が実行される前に、
+人間がその正確な内容を承認するか、止めるかを決めます。
+エージェントが自分で承認することはできません。
 
 ゲートを通る経路では、**承認オーソリティ**（approval authority）
 — **エージェントの信頼ドメインの外**に置かれたサービス（別の
@@ -20,9 +25,10 @@
 は自分の行為を自分で承認できません）— が、行為を正確に書き下した
 記述、すなわちその *ダイジェスト*（digest）を、正確に一度だけ
 承認するまで、何も先へ進みません。そして、それでもゲートをすり
-抜けたものは、後から独立した **リコンサイラ**（reconciler）が
-捕まえます。リコンサイラは、ゲートが記録した内容と、世界で実際に
-起きたことを比較する、別個のチェッカーです。
+抜けたものは、後から — リコンサイラのカバレッジの範囲内で —
+独立した **リコンサイラ**（reconciler）が検出できます。
+リコンサイラは、ゲートが記録した内容と、世界で実際に起きたことを
+比較する、別個のチェッカーです。
 
 主張は **検出可能性であって、防止ではありません**。そして脅威
 モデルは製品の一部です。
@@ -77,8 +83,9 @@
 - **フェイルクローズド（Fail-closed）** — 何か問題が起きたとき
   （期限内に答えがない、オーソリティが落ちている、指紋が一致
   しない、設定が壊れている）、答えは「ノー」になり、行為は実行
-  されません。sekisho がフェイルオープンすることは決して
-  ありません。
+  されません。この repo のサービスと参照クライアントは、その
+  規則に沿って作られています：カバーする経路では、フェイル
+  オープンすることは決してありません。
 
 ゲートを通る行為 1 件のライフサイクルは 1 行です：
 
@@ -124,7 +131,7 @@ freeze → decision → consume → effect → receipt → verification
    行為になります。
 3. **問い合わせ。** アダプターがフリーズされた行為を承認サービスへ
    送り、待ちます。世界ではまだ何も起きていません — push は実行
-   されていません。リクエストには期限（参照デフォルトでは 10 分）と、
+   されていません。リクエストには期限（デモでは 120 秒）と、
    提示される選択肢 `once` または `deny` が付いています。
 4. **判断。** リクエストが番人の判断サーフェスに現れます。表示は
    フリーズされたフィールド — リポジトリ、ブランチ、head SHA — から
@@ -160,8 +167,10 @@ freeze → decision → consume → effect → receipt → verification
 
 ## クイックスタート
 
-前提条件：`git`、`bash`、`curl`、そして Python 3（3.9 以上。CI は
-3.12 で実行）。この repo の中身はすべて Python 標準ライブラリのみ
+前提条件：`git`、`bash`、`curl`、そして Python 3（3.9 以上 —
+すべてのソースファイルは `scripts/check_parity.py` で Python 3.9
+の文法に対してチェックされます。CI は 3.12 で実行）。この repo の
+中身はすべて Python 標準ライブラリのみ
 です — インストールするものは何もありません。（外部ツールは
 `gh` CLI が 1 つだけで、GitHub に対する*ライブ*照合のときにのみ
 必要です。デモとテストには不要です。下の「実際に使う」では 2 つの
@@ -188,6 +197,40 @@ DEMO PASS: freeze -> approve -> execute -> reconcile, and the planted bypass was
 2 回照合します：クリーンな状態で 1 回、そして記録のないマージを
 わざと加えた状態でもう 1 回。それは捕まえなければならず、実際に
 捕まえます。
+
+正直さのための注記：デモでは、1 つのプロセスがエージェントと
+記録者の両方を演じます — リコンサイラが照合するゲート記録は、
+デモエージェント自身が書いたものです。したがって、このステップが
+示すのはループの*形*であって、その信頼配置ではありません。
+デプロイメントでは、記録は承認オーソリティ側で書かれます。
+エージェントが偽造も書き換えもできない場所です（下の §4 と
+`reconciler/README.md` を参照）。
+
+<details>
+<summary>デモの全トランスクリプト（2026-12-06 に取得）</summary>
+
+```console
+$ bash examples/run_demo.sh
+--- 1. start the approval service ---
+service up on 127.0.0.1:18931
+--- 2. the agent freezes a push and asks ---
+--- 3. the keeper decides (operator API) ---
+pending request demo-78b780e97da3af78 (digest 9e4413cfb58a893a…)
+keeper approved this one execution
+--- 4. the agent consumes and lands the effect ---
+request demo-78b780e97da3af78 submitted, digest 9e4413cfb58a893a…, waiting…
+decided: once by demo-keeper
+approval consumed (exactly once)
+effect landed: feature/demo at 3d1a90d5f89e… (gate record written first)
+--- 5. reconcile: the landed push is explained (exit 0) ---
+reconcile example-org/example-repo: 1 gate records, 1 branch heads, 0 merged PRs -> 0 unmatched GitHub change(s), 0 unlanded gate record(s)
+--- 6. reconcile: an unrecorded merge MUST be detected (exit 2) ---
+reconcile example-org/example-repo: 1 gate records, 1 branch heads, 1 merged PRs -> 1 unmatched GitHub change(s), 0 unlanded gate record(s)
+  UNMATCHED merged PR #99 (head 999999999999…, merged 2026-01-05T11:00:00Z)
+DEMO PASS: freeze -> approve -> execute -> reconcile, and the planted bypass was caught
+```
+
+</details>
 
 ## 実際に使う
 
@@ -321,6 +364,7 @@ curl -s -X POST http://127.0.0.1:8931/v1/approval-requests/<id>/decision \
 | `agent_token_env` | — | agent トークンを保持する環境変数の*名前*。 |
 | `operator_token_env` | — | operator トークンを保持する環境変数の*名前*。`allow_unauthenticated` でない限り必須です。 |
 | `allow_unauthenticated` | `false` | トークンなしモード。ループバックへのバインドのみで、設定されたトークンとは競合します — どちらも起動エラーです。 |
+| `allow_persistent_choices` | `false` | 永続的な選択肢 `session`/`always` を提示するリクエストは、この opt-in が設定されていない限り受け付け時に拒否（400）されます：後で再利用される保存済み許可は、オーソリティを迂回します（PROTOCOL.md §4）。この設定にかかわらず、番人は常に `deny` を記録できます。エージェントが提示していなくてもです。 |
 | `surface` | `{"kind": "local"}` | 判断の出どころ。下記を参照。 |
 | `evidence_path` | `"evidence.jsonl"` | 証跡ログ（append モード。改竄耐性はありません — `service/README.md` を参照）。サービスの作業ディレクトリからの相対パスです。空でない文字列で、起動時に書き込み可能でなければならず、そうでなければサービスは起動を拒否します。 |
 
@@ -329,7 +373,7 @@ curl -s -X POST http://127.0.0.1:8931/v1/approval-requests/<id>/decision \
 | 種別 | 追加キー | 振る舞い |
 | --- | --- | --- |
 | `local` | — | このサービスの operator API / Web キューによる判断（同梱のデフォルト）。 |
-| `http-queue` | `base_url`（必須。ループバック以外では https）、`key_env`（キューの API キーを保持する環境変数、任意）、`tool`（キューに入れるリクエストに付けられるラベル、デフォルトは `"sekisho"`） | リクエストは外部キュー API（`POST/GET {base_url}/approvals[/{id}]`）に入れられます。その `allow` は単回使用の選択肢 `once` に、`deny` は `deny` に折り返されます。キューの失敗は失効へ劣化し、承認へ劣化することは決してありません。あなたがすでに運用しているチャット、時計、電話の承認キューに向けてください。 |
+| `http-queue` | `base_url`（必須。ループバック以外では https）、`key_env`（キューの API キーを保持する環境変数、任意）、`tool`（キューに入れるリクエストに付けられるラベル、デフォルトは `"sekisho"`） | リクエストは外部キュー API（`POST/GET {base_url}/approvals[/{id}]`）に入れられます。その `allow` は単回使用の選択肢 `once` に、`deny` は `deny` に折り返されます。キューの失敗は失効へ劣化し、承認へ劣化することは決してありません。キューのフィールドに収まらない承認材料が、収めるために切り捨てられることは決してありません — リクエストはキューに入れられず、未判断のまま期限切れになります。あなたがすでに運用しているチャット、時計、電話の承認キューに向けてください。 |
 | `none` | — | サーフェスなし：すべてのリクエストは未判断のまま失効し、operator API は判断を拒否します。フェイルクローズドの実演です。 |
 
 保留状態はメモリの中にあります：サービスを再起動すると保留中の
@@ -402,11 +446,13 @@ python3 reconciler/reconcile.py \
 | --- | --- |
 | `spec/PROTOCOL.ja.md` | v1 で凍結されたプロトコル：ライフサイクル（フリーズ → 判断 → 消費 → レシート → 独立した検証）、適合ベクトル付きのダイジェスト規則（`digest-vectors.json`、`jcs.py`）、フェイルクローズド規則、復元ルール、そして WIMSE tool-call-proof ドラフトとの対応表。 |
 | `service/` | 参照承認サービス（Python 標準ライブラリ）：保留ストア、差し替え可能な判断サーフェス（同梱のローカルキュー。あなたがすでに運用しているチャット／時計／電話のキューのための汎用 http-queue サーフェス）、分離された聞く側／答える側の資格情報、append モードの証跡ログ。 |
+| `client/` | 硬化された参照クライアント（Python 標準ライブラリ）：アダプターガイドのチェックリストを実行可能なコードにしたもの — エコーと（ステータス、ボディ）のペアリングのチェック、リダイレクトの拒否、応答の上限、資格情報の明示的な失敗 — に加えて、1 回の呼び出しを包むループ全体（フリーズ → 問い合わせ → 消費 → 効果）の `run_gated`。 |
 | `reconciler/` | 読み取り専用のリコンサイラ：ゲート記録と git ホストの実際の状態、両方向の不一致、終了コード 0/2/1、設定駆動の複数ターゲット実行、ページネーション。中心のケースが**検出されなければならない意図的な迂回**であるセルフテストが付属します。 |
 | `adapters/` | アダプターガイド（薄さの規則）と Hermes アダプターの適合ノート — 参照実装はここでのフォークではなく、上流の NousResearch/hermes-agent PR [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489) として存在します。 |
 | `docs/THREAT-MODEL.ja.md` | ラバースタンプ、承認画面経由のインジェクション、正規化バグ、台帳のロールバック、TOCTOU、永続許可の漏出 — そして設計がそれぞれについて何をし、何をしないか。 |
 | `docs/HARDNESS.ja.md` | レベル 1 は計測と証跡であり、強制と呼んではいけません。レベル 2 は権限分離された実行者です。プラットフォームのルールセットは別の軸の底支えです。 |
 | `docs/COVERAGE.ja.md` | 保証が及ぶのはゲートを通過するトラフィックだけです。エージェントごと・出口ごとに — カバーされて*いない*経路も含めて — カバレッジを述べるためのテンプレート。 |
+| `docs/CLAIMS.ja.md` | 主張の登録簿：この repo が行うすべての公の主張、それを裏づける証拠のコマンド、そして主張が成り立つ範囲。 |
 | `examples/` | 上記のデモループ。 |
 
 ## これではないもの
@@ -489,16 +535,23 @@ appeared」で失敗する。** デモエージェントがサービスに到達
 ## テスト
 
 ```bash
-python3 spec/check_vectors.py                    # digest conformance
-python3 -m unittest discover -s service/tests    # 47 tests
+python3 spec/check_vectors.py                    # digest-profile conformance
+python3 -m unittest discover -s service/tests    # 58 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 ```
 
-期待される結果：ベクトルのチェックは OK の行を出し、単体テストは
-`OK`（47 件）と報告し、セルフテストは `SELFTEST PASS` で終わり、
-デモは `DEMO PASS` で終わります。これらは CI が実行するちょうど
-4 つのコマンドです。
+期待される結果：ベクトルのチェックは `14/14 vectors ok`（肯定 8 件、
+否定 6 件）で終わり、単体テストは `OK`（58 件）と報告し、
+セルフテストは `SELFTEST PASS` で終わり、デモは `DEMO PASS` で
+終わります。これらは CI が実行するちょうど 4 つのコマンドです。
+
+まだ CI に組み込まれていないスイートが 2 つあります：
+
+```bash
+python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
+```
 
 ## ライセンス
 
