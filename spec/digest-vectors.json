@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "algorithm": "SHA-256 over RFC 8785 (JCS) canonical JSON of {method, name, arguments}",
+  "vectors": [
+    {
+      "description": "git push: keys are emitted in sorted order regardless of input order",
+      "action": {
+        "name": "push",
+        "method": "git",
+        "arguments": {
+          "repository": "example-org/example-repo",
+          "branch": "feature/demo",
+          "head_sha": "0123456789abcdef0123456789abcdef01234567",
+          "force": false
+        }
+      },
+      "canonical": "{\"arguments\":{\"branch\":\"feature/demo\",\"force\":false,\"head_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"repository\":\"example-org/example-repo\"},\"method\":\"git\",\"name\":\"push\"}",
+      "sha256": "de36a091202ffc10c93c0fa5ffcdf0c6334afc4d0f5b8652f12f033b330a4131"
+    },
+    {
+      "description": "shell command flagged by a detector pattern key",
+      "action": {
+        "method": "shell",
+        "name": "execute",
+        "arguments": {
+          "command": "rm -rf /tmp/example-scratch",
+          "pattern_key": "delete in root path"
+        }
+      },
+      "canonical": "{\"arguments\":{\"command\":\"rm -rf /tmp/example-scratch\",\"pattern_key\":\"delete in root path\"},\"method\":\"shell\",\"name\":\"execute\"}",
+      "sha256": "af020003bf790435af09ddb3a74d4e230e36a422502d7819bcc2700328701ba3"
+    },
+    {
+      "description": "git merge_pr with an integer field",
+      "action": {
+        "method": "git",
+        "name": "merge_pr",
+        "arguments": {
+          "repository": "example-org/example-repo",
+          "pr_number": 42,
+          "head_sha": "0123456789abcdef0123456789abcdef01234567",
+          "base_sha": "89abcdef0123456789abcdef0123456789abcdef"
+        }
+      },
+      "canonical": "{\"arguments\":{\"base_sha\":\"89abcdef0123456789abcdef0123456789abcdef\",\"head_sha\":\"0123456789abcdef0123456789abcdef01234567\",\"pr_number\":42,\"repository\":\"example-org/example-repo\"},\"method\":\"git\",\"name\":\"merge_pr\"}",
+      "sha256": "882b8771490354ef5c1a6eea8f871bd0b6cc148ec3854ec698b70e18b468a3e8"
+    },
+    {
+      "description": "non-ASCII text is emitted as UTF-8, not \\u-escaped",
+      "action": {
+        "method": "message",
+        "name": "send",
+        "arguments": {
+          "channel": "ops-room",
+          "text": "承認してください"
+        }
+      },
+      "canonical": "{\"arguments\":{\"channel\":\"ops-room\",\"text\":\"承認してください\"},\"method\":\"message\",\"name\":\"send\"}",
+      "sha256": "ec68de070e79eeb6758dc84000398b9730dbf008ff4aa8814d760921e1bfacca"
+    },
+    {
+      "description": "nested object, boolean, null and empty array",
+      "action": {
+        "method": "fs",
+        "name": "write",
+        "arguments": {
+          "path": "/tmp/example-out.txt",
+          "options": {
+            "force": true,
+            "mode": null
+          },
+          "tags": []
+        }
+      },
+      "canonical": "{\"arguments\":{\"options\":{\"force\":true,\"mode\":null},\"path\":\"/tmp/example-out.txt\",\"tags\":[]},\"method\":\"fs\",\"name\":\"write\"}",
+      "sha256": "7346fe6abc718d2d096461a62c5ed24c198ee14a934fe8ec1a532bb8db1871bd"
+    }
+  ]
+}

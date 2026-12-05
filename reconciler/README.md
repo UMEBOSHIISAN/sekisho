@@ -1,0 +1,95 @@
+# Reconciler
+
+The ledger is a claim; the world is the truth. A gate that can be
+bypassed is only as honest as the check that notices. This read-only
+tool compares **gate records** against **GitHub's actual state**
+(current branch heads + merged PRs) and reports both directions of
+mismatch. It never writes to GitHub.
+
+## Usage
+
+```bash
+# Live (via the gh CLI, read-only GET endpoints, paginated)
+python3 reconcile.py \
+  --repo example-org/example-repo \
+  --records gate-records.jsonl
+
+# Multiple targets from a config file
+python3 reconcile.py --config targets.json
+# targets.json: [{"repo": "example-org/example-repo",
+#                 "records": "gate-records.jsonl"}, ...]
+
+# Offline (canned gh responses; used by the self-test)
+python3 reconcile.py \
+  --repo example-org/example-repo \
+  --records fixtures/gate-records.jsonl \
+  --fixture fixtures
+
+./run_selftest.sh
+```
+
+Exit codes: **0** = everything matches, **2** = mismatches found,
+**1** = the reconciliation itself failed (gh error, bad input,
+missing file, malformed config). Results are JSON on stdout; a human
+summary goes to stderr.
+
+## Input: gate records (JSONL)
+
+One JSON object per line: `operation` (`push` / `create_pr` /
+`merge_pr`), `repository`, `branch`, `head_sha`, `pr_number`
+(nullable), `ts` (ISO 8601). Records for other repositories are
+ignored and counted in the output. Records are expected to be written
+*intent-before-effect*: recorded on the authority side before the
+gated operation runs, so a broken record path shows up as unmatched
+changes rather than silence.
+
+## What counts as a mismatch
+
+Ground truth is exactly two things: the **current branch heads** and
+the **merged PRs** (number, head SHA, merge commit SHA, merge time).
+
+- **unmatched_github_changes** — landed, but no record explains it:
+  a merged PR with no corresponding `merge_pr` record (same PR number
+  and head SHA, or a record carrying its merge commit SHA), or a
+  branch head explained by no record and no recorded merge. *This is
+  the bypass detector.*
+- **unlanded_gate_records** — recorded, but the record's `head_sha`
+  appears nowhere in the current state: recorded-but-never-landed,
+  or landed-and-since-overwritten/deleted. This tool cannot
+  distinguish the two, and says so.
+
+## What a result proves — and what it does not
+
+- Proves: at check time, there is (or is not) an unexplained
+  difference between the records and GitHub's current state.
+- Does **not** prove: who made a change, when exactly, by what path,
+  or with what intent. And **zero mismatches is not a proof that no
+  bypass occurred** — see the coverage limits. The claim of this tool
+  is *detection*, never *prevention*.
+
+## Coverage limits (read this before trusting a green run)
+
+- **State-based, not an event audit log.** Only the *current* branch
+  head is visible. A push that was later overwritten by a force push
+  or a subsequent commit can be invisible. Merged PRs persist, so
+  merge-path changes are captured; direct-push history is not once
+  the head moves.
+- A deleted branch turns its push records "unlanded" in normal
+  operation. Unlanded means "needs a look", not "wrongdoing".
+- Merge-commit/head-SHA correspondence depends on the host's
+  responses; with squash merges the head SHA may not survive in
+  history, and the PR-number + head-SHA record match is the fallback.
+- The reconciler sees only the repositories it is configured for.
+  Coverage is a property of the deployment's target list — see
+  `../docs/COVERAGE.md`.
+
+## Deployment shape
+
+- Run it **outside** the agent's environment (and outside the gate's),
+  with its own **read-only** credentials: the reconciler's
+  independence is the point.
+- Run it on a schedule (e.g. daily, and on merge events). Exit 2 is
+  the keeper's alarm; exit 0 is silence; exit 1 is a broken
+  reconciler and is reported separately.
+- Responding to a mismatch (revoking credentials, freezing a lane) is
+  an operations procedure, not part of this tool.

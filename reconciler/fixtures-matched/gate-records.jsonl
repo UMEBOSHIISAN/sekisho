@@ -1,0 +1,4 @@
+{"operation": "push", "repository": "example-org/example-repo", "branch": "feature/login", "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "pr_number": null, "ts": "2026-01-05T08:10:00Z"}
+{"operation": "create_pr", "repository": "example-org/example-repo", "branch": "feature/login", "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "pr_number": 1, "ts": "2026-01-05T08:11:00Z"}
+{"operation": "merge_pr", "repository": "example-org/example-repo", "branch": "main", "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "pr_number": 1, "ts": "2026-01-05T08:25:00Z"}
+{"operation": "merge_pr", "repository": "example-org/example-repo", "branch": "main", "head_sha": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "pr_number": 2, "ts": "2026-01-05T09:02:00Z"}

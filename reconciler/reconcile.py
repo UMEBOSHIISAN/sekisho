@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""sekisho reconciler: compare gate records against the world's state.
+
+The ledger is a claim; the world is the truth. This read-only tool
+compares GitHub-side ground truth (current branch heads + merged PRs)
+against gate records (a JSONL file) and reports both directions of
+mismatch:
+
+  - unmatched_github_changes: changes that landed with no gate record
+    (a merged PR nobody recorded, a branch head no record explains).
+    This is where a gate bypass shows up.
+  - unlanded_gate_records: gate records whose head_sha appears nowhere
+    in the current GitHub state (recorded but never landed, or landed
+    and since overwritten/deleted -- state-based comparison cannot
+    distinguish these, and this tool does not pretend to).
+
+GitHub access is read-only, via the `gh` CLI (GET endpoints only),
+with pagination. With --fixture <dir>, canned gh responses are read
+from files in <dir> (branches.json / pulls.json, the same JSON shapes
+`gh api` returns) and no network or gh call happens.
+
+Targets can also be given as a JSON config (--config): a list of
+{"repo": "owner/name", "records": "path/to/records.jsonl"} objects,
+reconciled in one run. The aggregate exit code is 2 if any target has
+mismatches, 1 if any target errored, else 0.
+
+Exit codes: 0 = everything matches, 2 = mismatches found, 1 = error.
+Stdlib only.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+class ReconcileError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# Ground truth acquisition
+# --------------------------------------------------------------------------
+
+def gh_api(endpoint):
+    """Run one read-only gh api GET and return the parsed JSON."""
+    try:
+        proc = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True, text=True, timeout=60,
+        )
+    except FileNotFoundError:
+        raise ReconcileError("gh CLI not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise ReconcileError(f"gh api timed out: {endpoint}")
+    if proc.returncode != 0:
+        raise ReconcileError(
+            f"gh api failed ({endpoint}): {proc.stderr.strip()[:400]}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        raise ReconcileError(f"gh api returned non-JSON for {endpoint}")
+
+
+def gh_api_paginated(path):
+    """Fetch all pages of a list endpoint (per_page=100)."""
+    items, page = [], 1
+    sep = "&" if "?" in path else "?"
+    while True:
+        batch = gh_api(f"{path}{sep}per_page=100&page={page}")
+        if not isinstance(batch, list):
+            raise ReconcileError(f"unexpected gh response shape for {path} "
+                                 "(expected a JSON array)")
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+def load_fixture(fixture_dir, name):
+    path = Path(fixture_dir) / name
+    if not path.is_file():
+        raise ReconcileError(f"fixture file missing: {path}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise ReconcileError(f"fixture file is not valid JSON: {path}: {e}")
+
+
+def fetch_github_state(repo, fixture_dir):
+    """Return (branch_heads, merged_prs).
+
+    branch_heads: list of {"branch": name, "head_sha": sha}
+    merged_prs:   list of {"pr_number": n, "head_sha": sha,
+                           "merge_commit_sha": sha, "merged_at": ts}
+    """
+    if fixture_dir:
+        branches_raw = load_fixture(fixture_dir, "branches.json")
+        pulls_raw = load_fixture(fixture_dir, "pulls.json")
+    else:
+        branches_raw = gh_api_paginated(f"repos/{repo}/branches")
+        pulls_raw = gh_api_paginated(f"repos/{repo}/pulls?state=closed")
+
+    if not isinstance(branches_raw, list) or not isinstance(pulls_raw, list):
+        raise ReconcileError("unexpected gh response shape (expected JSON arrays)")
+
+    branch_heads = []
+    for b in branches_raw:
+        try:
+            branch_heads.append({"branch": b["name"], "head_sha": b["commit"]["sha"]})
+        except (KeyError, TypeError):
+            raise ReconcileError(f"malformed branch entry in gh response: {b!r}")
+
+    merged_prs = []
+    for p in pulls_raw:
+        if not isinstance(p, dict) or p.get("merged_at") is None:
+            continue  # closed but never merged -> not a landed change
+        try:
+            merged_prs.append({
+                "pr_number": p["number"],
+                "head_sha": p["head"]["sha"],
+                "merge_commit_sha": p["merge_commit_sha"],
+                "merged_at": p["merged_at"],
+            })
+        except (KeyError, TypeError):
+            raise ReconcileError(f"malformed pull entry in gh response: {p!r}")
+
+    return branch_heads, merged_prs
+
+
+# --------------------------------------------------------------------------
+# Gate records
+# --------------------------------------------------------------------------
+
+def load_gate_records(path, repo):
+    """Load JSONL gate records; return (records_for_repo, ignored_count)."""
+    p = Path(path)
+    if not p.is_file():
+        raise ReconcileError(f"gate records file not found: {path}")
+    records, ignored = [], 0
+    for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            raise ReconcileError(f"{path}:{lineno}: not valid JSON")
+        for field in ("operation", "repository", "branch", "head_sha", "ts"):
+            if field not in rec:
+                raise ReconcileError(f"{path}:{lineno}: missing field {field!r}")
+        if rec["repository"] != repo:
+            ignored += 1
+            continue
+        records.append(rec)
+    return records, ignored
+
+
+# --------------------------------------------------------------------------
+# Reconciliation
+# --------------------------------------------------------------------------
+
+def reconcile(repo, branch_heads, merged_prs, records):
+    # Every SHA visible anywhere in the current GitHub state.
+    state_shas = set()
+    for b in branch_heads:
+        state_shas.add(b["head_sha"])
+    for pr in merged_prs:
+        state_shas.add(pr["head_sha"])
+        state_shas.add(pr["merge_commit_sha"])
+
+    def pr_is_recorded(pr):
+        """A merged PR is explained by a merge_pr gate record for the same PR
+        number and head SHA, or by any record carrying its merge commit SHA."""
+        for r in records:
+            if (r["operation"] == "merge_pr"
+                    and r.get("pr_number") == pr["pr_number"]
+                    and r["head_sha"] == pr["head_sha"]):
+                return True
+            if r["head_sha"] == pr["merge_commit_sha"]:
+                return True
+        return False
+
+    unmatched = []
+
+    matched_merge_commits = set()
+    for pr in merged_prs:
+        if pr_is_recorded(pr):
+            matched_merge_commits.add(pr["merge_commit_sha"])
+        else:
+            unmatched.append({
+                "kind": "merged_pr",
+                "pr_number": pr["pr_number"],
+                "head_sha": pr["head_sha"],
+                "merge_commit_sha": pr["merge_commit_sha"],
+                "merged_at": pr["merged_at"],
+            })
+
+    for b in branch_heads:
+        explained = any(
+            r["branch"] == b["branch"] and r["head_sha"] == b["head_sha"]
+            for r in records
+        ) or b["head_sha"] in matched_merge_commits
+        if not explained:
+            unmatched.append({
+                "kind": "branch_head",
+                "branch": b["branch"],
+                "head_sha": b["head_sha"],
+            })
+
+    unlanded = [r for r in records if r["head_sha"] not in state_shas]
+
+    return {
+        "repository": repo,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "counts": {
+            "gate_records": len(records),
+            "branch_heads": len(branch_heads),
+            "merged_prs": len(merged_prs),
+            "unmatched_github_changes": len(unmatched),
+            "unlanded_gate_records": len(unlanded),
+        },
+        "unmatched_github_changes": unmatched,
+        "unlanded_gate_records": unlanded,
+    }
+
+
+# --------------------------------------------------------------------------
+# One target / main
+# --------------------------------------------------------------------------
+
+def run_target(repo, records_path, fixture_dir):
+    """Reconcile one target; returns (result_dict, mismatch_count)."""
+    if repo.count("/") != 1 or not all(repo.split("/")):
+        raise ReconcileError(f"repo must be an owner/name slug, got: {repo!r}")
+    branch_heads, merged_prs = fetch_github_state(repo, fixture_dir)
+    records, ignored = load_gate_records(records_path, repo)
+    result = reconcile(repo, branch_heads, merged_prs, records)
+    if ignored:
+        result["records_for_other_repos_ignored"] = ignored
+    c = result["counts"]
+    return result, c["unmatched_github_changes"] + c["unlanded_gate_records"]
+
+
+def report(result, stream):
+    c = result["counts"]
+    print(
+        f"reconcile {result['repository']}: {c['gate_records']} gate records, "
+        f"{c['branch_heads']} branch heads, {c['merged_prs']} merged PRs -> "
+        f"{c['unmatched_github_changes']} unmatched GitHub change(s), "
+        f"{c['unlanded_gate_records']} unlanded gate record(s)",
+        file=stream,
+    )
+    for u in result["unmatched_github_changes"]:
+        if u["kind"] == "merged_pr":
+            print(f"  UNMATCHED merged PR #{u['pr_number']} "
+                  f"(head {u['head_sha'][:12]}…, merged {u['merged_at']})",
+                  file=stream)
+        else:
+            print(f"  UNMATCHED branch head {u['branch']} "
+                  f"at {u['head_sha'][:12]}…", file=stream)
+    for r in result["unlanded_gate_records"]:
+        print(f"  UNLANDED {r['operation']} {r['branch']} "
+              f"head {r['head_sha'][:12]}… recorded {r['ts']}", file=stream)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Reconcile gate records against GitHub state (read-only).")
+    ap.add_argument("--repo", help="owner/name slug (single-target mode)")
+    ap.add_argument("--records", help="gate records JSONL file (single-target mode)")
+    ap.add_argument("--config", metavar="JSON",
+                    help="multi-target config: a JSON list of "
+                         '{"repo": ..., "records": ...} objects')
+    ap.add_argument("--fixture", metavar="DIR",
+                    help="offline mode (single-target): read canned gh "
+                         "responses from DIR instead of calling gh")
+    args = ap.parse_args(argv)
+
+    targets = []
+    if args.config:
+        try:
+            cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"error: cannot load config: {e}", file=sys.stderr)
+            return 1
+        if not isinstance(cfg, list) or not cfg:
+            print("error: config must be a non-empty JSON list of targets",
+                  file=sys.stderr)
+            return 1
+        for i, t in enumerate(cfg):
+            if not isinstance(t, dict) or "repo" not in t or "records" not in t:
+                print(f"error: config target #{i} needs 'repo' and 'records'",
+                      file=sys.stderr)
+                return 1
+            targets.append((t["repo"], t["records"], None))
+    elif args.repo and args.records:
+        targets.append((args.repo, args.records, args.fixture))
+    else:
+        ap.error("give either --config, or --repo + --records")
+
+    any_mismatch = False
+    any_error = False
+    for repo, records_path, fixture_dir in targets:
+        try:
+            result, mismatches = run_target(repo, records_path, fixture_dir)
+        except ReconcileError as e:
+            print(f"error: {e}", file=sys.stderr)
+            any_error = True
+            continue
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        report(result, sys.stderr)
+        if mismatches:
+            any_mismatch = True
+    if any_mismatch:
+        return 2
+    return 1 if any_error else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,1 @@
+{"agent_token_env":"SEKISHO_AGENT_TOKEN","evidence_path":"evidence.jsonl","listen":"127.0.0.1","operator_token_env":"SEKISHO_OPERATOR_TOKEN","port":8931,"surface":{"kind":"local"}}
