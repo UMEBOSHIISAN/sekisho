@@ -34,11 +34,13 @@ PAIRS = [
     ("docs/COVERAGE.md", "docs/COVERAGE.ja.md"),
     ("docs/CLAIMS.md", "docs/CLAIMS.ja.md"),
     ("adapters/ADAPTER-GUIDE.md", "adapters/ADAPTER-GUIDE.ja.md"),
+    ("bridge/README.md", "bridge/README.ja.md"),
 ]
 
 SUITES = {
     "service": ROOT / "service" / "tests",
     "client": ROOT / "client" / "tests",
+    "bridge": ROOT / "bridge" / "tests",
 }
 
 COUNT_FILES = ["README.md", "README.ja.md", "service/README.md"]
