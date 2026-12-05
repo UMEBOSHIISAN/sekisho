@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 308 72" role="img" aria-label="sekisho">
+  <title>sekisho</title>
+  <!-- checkpoint gate mark -->
+  <g>
+    <rect x="4" y="8" width="60" height="8" rx="2" fill="#e6edf3"/>
+    <rect x="12" y="16" width="8" height="44" fill="#e0654f"/>
+    <rect x="48" y="16" width="8" height="44" fill="#e0654f"/>
+    <rect x="12" y="34" width="44" height="6" fill="#e6edf3"/>
+    <circle cx="34" cy="26" r="4" fill="#e0654f"/>
+  </g>
+  <text x="80" y="49" font-family="ui-sans-serif, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="38" font-weight="700" letter-spacing="1" fill="#e6edf3">sekisho</text>
+</svg>

@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" role="img" aria-label="sekisho concept diagram: an agent's exit stops at a gate; the keeper outside the trust domain decides; an independent reconciler compares gate records with the world">
+  <title>sekisho — how it works</title>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <!-- card background: keeps the diagram legible on light and dark pages -->
+  <rect x="1" y="1" width="998" height="518" rx="14" fill="#fbfbfd" stroke="#d8dee6"/>
+
+  <!-- ===== keeper (authority, outside the trust domain) ===== -->
+  <rect x="690" y="30" width="220" height="64" rx="8" fill="#eef4ff" stroke="#3b5bdb" stroke-width="1.5"/>
+  <text x="800" y="58" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="16" font-weight="700" fill="#1e293b">KEEPER</text>
+  <text x="800" y="80" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">the human — the only “pass”</text>
+  <text x="800" y="116" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#64748b">approval authority lives outside</text>
+  <text x="800" y="132" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#64748b">the agent’s trust domain</text>
+
+  <!-- request / decision channel -->
+  <path d="M 716 96 C 650 126 590 130 540 139" fill="none" stroke="#3b5bdb" stroke-width="1.5" stroke-dasharray="5 4" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <text x="600" y="88" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#3b5bdb">request · decision</text>
+  <text x="600" y="104" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#3b5bdb">digest-bound, exactly once</text>
+
+  <!-- ===== trust domain ===== -->
+  <rect x="30" y="120" width="352" height="196" rx="10" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <text x="46" y="144" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11" font-weight="700" letter-spacing="1.5" fill="#64748b">AGENT’S TRUST DOMAIN</text>
+
+  <rect x="52" y="176" width="146" height="82" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+  <text x="125" y="206" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="15" font-weight="700" fill="#1e293b">AGENT</text>
+  <text x="125" y="226" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">traveler · untrusted</text>
+  <text x="125" y="243" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">holds no approval keys</text>
+
+  <rect x="222" y="176" width="146" height="82" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+  <text x="295" y="206" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="15" font-weight="700" fill="#1e293b">ADAPTER</text>
+  <text x="295" y="226" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">deliberately dumb</text>
+  <text x="295" y="243" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">freeze + digest</text>
+
+  <line x1="198" y1="217" x2="220" y2="217" stroke="#334155" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- adapter -> gate -->
+  <line x1="382" y1="217" x2="438" y2="217" stroke="#334155" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="410" y="196" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">frozen action</text>
+  <text x="410" y="211" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">+ digest</text>
+
+  <!-- ===== gate ===== -->
+  <text x="500" y="128" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="16" font-weight="700" letter-spacing="2" fill="#1e293b">GATE</text>
+  <g>
+    <rect x="438" y="140" width="124" height="10" rx="2" fill="#24292f"/>
+    <rect x="452" y="150" width="11" height="118" fill="#d64533"/>
+    <rect x="537" y="150" width="11" height="118" fill="#d64533"/>
+    <rect x="452" y="196" width="96" height="8" fill="#24292f"/>
+    <circle cx="500" cy="170" r="6" fill="#d64533"/>
+  </g>
+  <text x="500" y="292" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">stops the exit · asks · does not judge</text>
+
+  <!-- gate -> world -->
+  <line x1="564" y1="217" x2="652" y2="217" stroke="#334155" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="609" y="196" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">effect</text>
+  <text x="609" y="211" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">after consume</text>
+
+  <!-- ===== the world ===== -->
+  <rect x="656" y="176" width="284" height="82" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+  <text x="798" y="206" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="15" font-weight="700" fill="#1e293b">THE WORLD</text>
+  <text x="798" y="226" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">git host · mail · APIs</text>
+  <text x="798" y="243" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">where effects land</text>
+
+  <!-- lifecycle strip -->
+  <text x="500" y="330" text-anchor="middle" font-family="'DejaVu Sans Mono',monospace" font-size="13.5" fill="#334155">freeze → decision → consume → effect → receipt → verification</text>
+
+  <!-- gate records -->
+  <rect x="408" y="352" width="184" height="50" rx="8" fill="#ffffff" stroke="#334155" stroke-width="1.5"/>
+  <text x="500" y="374" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="12.5" font-weight="700" fill="#1e293b">GATE RECORDS</text>
+  <text x="500" y="391" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11" fill="#475569">written intent-before-effect</text>
+
+  <!-- ===== reconciler ===== -->
+  <path d="M 500 402 L 500 428" fill="none" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrT)"/>
+  <text x="512" y="420" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11" fill="#0f766e">records</text>
+  <path d="M 798 258 L 798 452 L 756 452" fill="none" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrT)"/>
+  <text x="790" y="360" text-anchor="end" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11" fill="#0f766e">actual state</text>
+
+  <rect x="248" y="428" width="508" height="52" rx="8" fill="#ecfdf5" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="502" y="452" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="14" font-weight="700" fill="#134e4a">RECONCILER</text>
+  <text x="502" y="470" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="11.5" fill="#475569">independent · read-only — compares records against reality; a mismatch is the alarm</text>
+
+  <!-- footer honesty line -->
+  <text x="500" y="506" text-anchor="middle" font-family="'Noto Sans','DejaVu Sans',sans-serif" font-size="12" fill="#64748b">Level 1 is measurement and evidence, not enforcement — a bypass is possible, and reconciliation is where it shows up.</text>
+</svg>
