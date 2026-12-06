@@ -1,0 +1,60 @@
+# Packaging metadata (B17). The distribution builds offline with
+# the setuptools backend; nothing is published anywhere — there is
+# no upload configuration and no index credentials in this project.
+#
+# What the distribution is: the source tree's component
+# directories (spec, service, client, bridge, reconciler,
+# conformance, executor, adapters, examples) packaged under their
+# own names as namespace packages, plus the full source tree in
+# the sdist (MANIFEST.in). The modules import each other by bare
+# module name through the sys.path lines at the top of each file,
+# exactly as they do in the source tree, and the source tree
+# remains the supported way to run everything — the README's
+# commands are written against it. The wheel exists so a
+# deployment can pin and inspect an exact tree, not because
+# `pip install sekisho` is a supported install path.
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sekisho"
+version = "0.1.0"
+description = "Human-in-the-loop approval gate for AI agents: on the gated path, a human approves each exact action (digest-bound, single-use) before it takes effect, with independent after-the-fact reconciliation."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "UMEBOSHIISAN" },
+]
+keywords = [
+    "ai-agents",
+    "human-in-the-loop",
+    "approval",
+    "audit",
+    "reconciliation",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Topic :: Security",
+]
+# Runtime dependencies: none. Standard library only — that is a
+# protocol property, not a packaging oversight.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/UMEBOSHIISAN/sekisho"
+Repository = "https://github.com/UMEBOSHIISAN/sekisho"
+Issues = "https://github.com/UMEBOSHIISAN/sekisho/issues"
+
+[tool.setuptools.packages.find]
+include = [
+    "spec*", "service*", "client*", "bridge*", "reconciler*",
+    "conformance*", "executor*", "adapters*", "examples*",
+]
+namespaces = true
