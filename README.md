@@ -538,19 +538,14 @@ bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
 bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
+python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
+python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
 python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 
 Expected: the vector check ends with `14/14 vectors ok` (8 positive,
 6 negative), the unit tests report `OK` (79 tests), the self-test
 ends with `SELFTEST PASS`, and the demo ends with `DEMO PASS`.
-
-Two suites are not yet wired into CI:
-
-```bash
-python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
-python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
-```
 
 ## License
 

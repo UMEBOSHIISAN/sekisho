@@ -556,6 +556,8 @@ bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
 python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
 bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
+python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
+python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
 python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 
@@ -563,13 +565,6 @@ python3 scripts/check_parity.py                  # EN/JA parity, test counts, Py
 否定 6 件）で終わり、単体テストは `OK`（79 件）と報告し、
 セルフテストは `SELFTEST PASS` で終わり、デモは `DEMO PASS` で
 終わります。
-
-まだ CI に組み込まれていないスイートが 2 つあります：
-
-```bash
-python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
-python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
-```
 
 ## ライセンス
 

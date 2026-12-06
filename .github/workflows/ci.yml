@@ -28,5 +28,9 @@ jobs:
         run: python3 -m unittest discover -s examples/tests
       - name: Conformance kit self-test (passes reference, fails broken fixture)
         run: bash conformance/run_selftest.sh
+      - name: Reference executor tests
+        run: python3 -m unittest discover -s executor/tests
+      - name: Webhook adapter tests
+        run: python3 -m unittest discover -s adapters/webhook/tests
       - name: EN/JA parity, test counts, Python 3.9 grammar
         run: python3 scripts/check_parity.py
