@@ -141,3 +141,68 @@ this claim. Only the git operations with ground truth
 (`push` / `create_pr` / `merge_pr`) are derived; a consumed
 approval for anything else stops the export rather than being
 silently dropped.
+
+## The executor's boundary
+
+**Claim.** The reference executor executes only on a consumed
+approval: it validates the action against its dispatch table,
+recomputes the digest and refuses a job whose stated digest
+disagrees, refuses request IDs it has already executed,
+consumes through the reference client, and only then runs the
+effect as an argv array with no shell. Every outcome — executed,
+execution-failed, or refused with a named reason — is appended
+to its own hash-chained execution log carrying the approval's
+`request_id` and `action_digest`.
+
+**Evidence.** `python3 -m unittest discover -s executor/tests` —
+against the real reference service and real local git
+repositories: the approved push lands and its record joins to
+the consumed evidence entry; denial, expiry, digest mismatch,
+replay, an unknown action, option-like arguments, a failed
+consume, and a tampered execution log are each refused, with
+the effect demonstrably not run.
+
+**Scope.** The executor component. Level 2 itself is a
+deployment property — a separate OS identity holding the
+credential, the agent's copies revoked and reissued, no ambient
+privilege bridging the two — that this code cannot confer on
+itself; `executor/README.md` states what it does and does not
+defend, and running it as the agent's own user is Level 1.
+
+## The webhook adapter's boundary
+
+**Claim.** The generic HTTP tool-call adapter runs a tool's
+handler only after the call, frozen as an action, was approved
+and consumed; a tool with no registered handler is refused
+before any request reaches the approval service.
+
+**Evidence.** `python3 -m unittest discover -s
+adapters/webhook/tests` — end to end over real HTTP against the
+reference service: an approved call executes once, after
+consumption; a denied call never executes; unknown tools and
+wrong caller credentials are refused; a dead service surfaces
+as a transport failure, not an approval.
+
+**Scope.** The adapter with in-process handlers. Wiring a
+specific agent stack to call it is deployment code, and the
+per-stack shapes in `adapters/PATTERNS.md` are patterns —
+explicitly not tested integrations — and claim nothing.
+
+## Packaging
+
+**Claim.** The tree builds as a Python distribution (sdist and
+wheel) from `pyproject.toml`, offline, with no runtime
+dependencies, and the wheel's modules import from an installed
+layout.
+
+**Evidence.** `python3 -c "from setuptools import build_meta;
+build_meta.build_sdist('dist'); build_meta.build_wheel('dist')"`
+with the environment's setuptools, then `pip install --no-index
+--no-deps --target <dir>` of the wheel and imports of
+`spec.jcs`, `executor.executor`, and
+`adapters.webhook.webhook_adapter` from it.
+
+**Scope.** Build only. Nothing is published to any index, and
+the source tree remains the supported layout: the distribution
+packages the tree's modules under their directory names so a
+deployment can pin and inspect an exact tree.

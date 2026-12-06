@@ -5,6 +5,50 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Level 2 reference executor (`executor/`): holds the service
+  credential, and performs consume + effect as one step. It
+  validates jobs against a narrow dispatch table (`git`/`push`,
+  `process`/`exec`), recomputes the digest and refuses a
+  mismatched job before asking, refuses replays of its own
+  executed request IDs, executes only on a consumed approval —
+  argv arrays, no shell anywhere — and appends every outcome to
+  its own hash-chained execution log, whose records carry the
+  approval's `request_id` and `action_digest` and so join back
+  to the service's evidence chain. Its README carries a threat
+  model stating what it does and does not defend: the code is a
+  reference inside this repository, wired to no production
+  system, and the privilege separation that makes a deployment
+  Level 2 (a separate OS identity, revocation and reissue of
+  the agent's credential copies, removal of ambient privilege)
+  remains an operator act.
+- Generic HTTP tool-call adapter (`adapters/webhook/`): any
+  stack that can POST can gate a tool call — the call is frozen
+  as an action, approved, and consumed before the registered
+  handler runs. Tested end to end against the reference service
+  over real HTTP (approval executes once; denial, unknown tools,
+  and wrong caller credentials are refused; a dead service is a
+  transport failure).
+- Adapter patterns for other stacks (`adapters/PATTERNS.md`):
+  the shape for Claude Code pre-tool hooks, the OpenAI Agents
+  SDK, and LangGraph, each with the fail-open modes a coverage
+  statement must name. Labelled, in both languages, as patterns
+  — not tested integrations, and not adapters.
+- Packaging metadata (`pyproject.toml`, `MANIFEST.in`): the
+  tree builds as a Python sdist and wheel, offline, with no
+  runtime dependencies, and the wheel's modules import from an
+  installed layout. Nothing is published to any index; the
+  source tree remains the supported layout, and the
+  distribution packages the tree's modules under their directory
+  names for pinning and inspection.
+
+### Changed
+
+- The README's Tests section now matches what CI actually runs
+  (nine steps); the executor and webhook-adapter suites are
+  listed as not yet wired into CI.
+
 ## [0.1.0] - 2026-12-06
 
 First tagged release: the protocol, the reference service, the

@@ -37,6 +37,9 @@ PAIRS = [
     ("adapters/ADAPTER-GUIDE.md", "adapters/ADAPTER-GUIDE.ja.md"),
     ("bridge/README.md", "bridge/README.ja.md"),
     ("conformance/README.md", "conformance/README.ja.md"),
+    ("executor/README.md", "executor/README.ja.md"),
+    ("adapters/webhook/README.md", "adapters/webhook/README.ja.md"),
+    ("adapters/PATTERNS.md", "adapters/PATTERNS.ja.md"),
     ("examples/scheduled-reconcile.md",
      "examples/scheduled-reconcile.ja.md"),
 ]
@@ -46,6 +49,8 @@ SUITES = {
     "client": ROOT / "client" / "tests",
     "bridge": ROOT / "bridge" / "tests",
     "examples": ROOT / "examples" / "tests",
+    "executor": ROOT / "executor" / "tests",
+    "adapters": ROOT / "adapters" / "webhook" / "tests",
 }
 
 COUNT_FILES = ["README.md", "README.ja.md", "service/README.md"]

@@ -438,9 +438,10 @@ conducted for this project could find, is the combination:
 | `service/` | Reference approval service (Python stdlib): pending store, pluggable decision surfaces (bundled local queue; a generic http-queue surface for the chat/watch/phone queue you already run), separate ask/answer credentials, hash-chained evidence log, authority-side rendering of approval material. |
 | `client/` | Hardened reference client (Python stdlib): the adapter guide's checklist as runnable code — echo and (status, body) pairing checks, redirect refusal, response caps, explicit credential failure — plus `run_gated`, the whole freeze → ask → consume → effect loop around one call. |
 | `bridge/` | Evidence bridge: derives gate records from the approval service's evidence log on the authority side — one record per consumed approval, the frozen action re-verified against its recorded digest, the evidence chain verified before anything is derived, all-or-nothing fail-closed export. |
+| `executor/` | Level 2 reference executor: holds the service credential, consumes an approval and executes exactly the bound action as one step (argv-only effects, no shell anywhere), and writes its own hash-chained execution log linked to the evidence by request ID and digest. Its README carries its own threat model — the code is the reference; the privilege separation that makes a deployment Level 2 is an operator act the code cannot perform for itself. |
 | `reconciler/` | Read-only reconciler: gate records vs. the git host's actual state, both directions of mismatch, an ancestry-aware superseded classification, `gh` and `git ls-remote` providers, exit codes 0/2/1, config-driven multi-target runs, pagination. Ships with a self-test whose central case is a **deliberate bypass that must be detected**. |
 | `conformance/` | Black-box conformance kit: point it at *your* approval service and it checks the protocol's wire contract (digest binding, single-use consume, fail-closed ordering, expiry). Passes the reference service; fails the bundled deliberately-broken fixture. |
-| `adapters/` | The adapter guide (the thinness rules) and the Hermes adapter conformance notes — the reference implementation lives upstream as NousResearch/hermes-agent PRs [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489), not as a fork here. |
+| `adapters/` | The adapter guide (the thinness rules), the Hermes adapter conformance notes — the reference implementation lives upstream as NousResearch/hermes-agent PRs [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489), not as a fork here — a generic HTTP tool-call adapter tested end to end against the reference service (`webhook/`), and per-stack shapes for other hosts (`PATTERNS.md`), labelled patterns, not integrations. |
 | `docs/THREAT-MODEL.md` | Rubber-stamping, injection through the approval screen, normalization bugs, ledger rollback, TOCTOU, persistence-grant leaks — and what the design does and does not do about each. |
 | `docs/HARDNESS.md` | Level 1 is measurement and evidence, and may not be called enforcement. Level 2 is a privilege-separated executor. Platform rulesets are a backstop on a separate axis. |
 | `docs/COVERAGE.md` | The guarantee extends only to traffic that passes through the gate. A template for stating coverage per agent and per exit — including the paths that are *not* covered. |
@@ -526,26 +527,29 @@ category is referenced in positioning only. See `spec/PROTOCOL.md`
 
 ## Tests
 
+CI runs these:
+
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
 python3 -m unittest discover -s service/tests    # 79 tests
+python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
+python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
+bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
+python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 
 Expected: the vector check ends with `14/14 vectors ok` (8 positive,
 6 negative), the unit tests report `OK` (79 tests), the self-test
 ends with `SELFTEST PASS`, and the demo ends with `DEMO PASS`.
-These are exactly the four commands CI runs.
 
-More suites are not yet wired into CI:
+Two suites are not yet wired into CI:
 
 ```bash
-python3 -m unittest discover -s client/tests     # reference client, 10 tests
-python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
-python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
-bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
-python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
+python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
+python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
 ```
 
 ## License

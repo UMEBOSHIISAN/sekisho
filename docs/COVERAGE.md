@@ -19,6 +19,8 @@ A path not in the table is not covered.
 | *agent* — merges to `main` | approval service + platform ruleset backstop | 1 + backstop | direct pushes to unprotected branches |
 | *agent* — shell deletions | host approval gate routed to the external transport | 1 | invocations that never reach the host's gate (one-shot modes, approval-off modes) |
 | *agent* — arbitrary shell commands run through `examples/sekisho_run.py` | approval service via the wrapper | 1 (recorded) | **Recorded, not reconcilable**: the approval and its consumption are in the evidence log, but a shell command's effects have no external ground truth to reconcile against. Commands run without the wrapper are not covered at all — the wrapper gates only what is actually run through it. |
+| *agent* — git pushes executed by the reference executor | approval service + `executor/` (consume + push as one step; the executor holds the credential) | 2 — only when deployed under a separate OS identity with the agent's copies revoked (see `executor/README.md`) | pushes made through any other path or credential; the executor code run as the agent's own user is Level 1, however it is described |
+| *agent* — tool calls POSTed to the webhook adapter | approval service via `adapters/webhook/` | 1 | tool invocations that do not pass through the endpoint; stacks wired per `adapters/PATTERNS.md` are patterns, not coverage, until tested against a real host |
 | *agent* — sends | — | — | not wired yet; sends are ungated |
 
 ## The reference deployment this kit was extracted from

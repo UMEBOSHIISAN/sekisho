@@ -455,9 +455,10 @@ python3 reconciler/reconcile.py \
 | `service/` | 参照承認サービス（Python 標準ライブラリ）：保留ストア、差し替え可能な判断サーフェス（同梱のローカルキュー。あなたがすでに運用しているチャット／時計／電話のキューのための汎用 http-queue サーフェス）、分離された聞く側／答える側の資格情報、ハッシュチェーン化された証跡ログ、オーソリティ側での承認材料の描画。 |
 | `client/` | 硬化された参照クライアント（Python 標準ライブラリ）：アダプターガイドのチェックリストを実行可能なコードにしたもの — エコーと（ステータス、ボディ）のペアリングのチェック、リダイレクトの拒否、応答の上限、資格情報の明示的な失敗 — に加えて、1 回の呼び出しを包むループ全体（フリーズ → 問い合わせ → 消費 → 効果）の `run_gated`。 |
 | `bridge/` | 証跡ブリッジ：承認サービスの証跡ログから、オーソリティ側でゲート記録を導出します — 消費された承認 1 件につき記録 1 件、凍結アクションを記録されたダイジェストと再検証し、何かを導出する前に証跡チェーンを検証し、エクスポートは all-or-nothing の fail-closed。 |
+| `executor/` | Level 2 参照エグゼキュータ：サービスの資格情報を保持し、承認を消費して束縛されたアクションをそのまま一つのステップで実行し（実行は argv のみ、シェルは一切なし）、リクエスト ID とダイジェストで証跡に結び付く自前のハッシュチェーン付き実行ログを書きます。README には専用の脅威モデルがあります —— コードは参照実装であり、デプロイメントを Level 2 にする権限分離は、コードが自らには行えない運用者の行為です。 |
 | `reconciler/` | 読み取り専用のリコンサイラ：ゲート記録と git ホストの実際の状態、両方向の不一致、祖先を考慮した superseded 分類、`gh` と `git ls-remote` のプロバイダー、終了コード 0/2/1、設定駆動の複数ターゲット実行、ページネーション。中心のケースが**検出されなければならない意図的な迂回**であるセルフテストが付属します。 |
 | `conformance/` | ブラックボックスの適合キット：*あなたの*承認サービスに向ければ、プロトコルのワイヤ契約（ダイジェスト束縛、単回使用の消費、fail-closed の順序、失効）をチェックします。参照サービスには合格し、同梱の意図的に壊れたフィクスチャには不合格になります。 |
-| `adapters/` | アダプターガイド（薄さの規則）と Hermes アダプターの適合ノート — 参照実装はここでのフォークではなく、上流の NousResearch/hermes-agent PR [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489) として存在します。 |
+| `adapters/` | アダプターガイド（薄さの規則）と Hermes アダプターの適合ノート — 参照実装はここでのフォークではなく、上流の NousResearch/hermes-agent PR [#164488](https://github.com/NousResearch/hermes-agent/pull/164488) / [#164489](https://github.com/NousResearch/hermes-agent/pull/164489) として存在します —— に加えて、参照サービスに対してエンドツーエンドでテストされた汎用 HTTP ツールコール・アダプター（`webhook/`）と、他ホスト向けのスタックごとの形（`PATTERNS.ja.md`。統合ではなくパターンと明示）があります。 |
 | `docs/THREAT-MODEL.ja.md` | ラバースタンプ、承認画面経由のインジェクション、正規化バグ、台帳のロールバック、TOCTOU、永続許可の漏出 — そして設計がそれぞれについて何をし、何をしないか。 |
 | `docs/HARDNESS.ja.md` | レベル 1 は計測と証跡であり、強制と呼んではいけません。レベル 2 は権限分離された実行者です。プラットフォームのルールセットは別の軸の底支えです。 |
 | `docs/COVERAGE.ja.md` | 保証が及ぶのはゲートを通過するトラフィックだけです。エージェントごと・出口ごとに — カバーされて*いない*経路も含めて — カバレッジを述べるためのテンプレート。 |
@@ -544,26 +545,30 @@ appeared」で失敗する。** デモエージェントがサービスに到達
 
 ## テスト
 
+CI が実行するのは以下です：
+
 ```bash
 python3 spec/check_vectors.py                    # digest-profile conformance
 python3 -m unittest discover -s service/tests    # 79 tests
+python3 -m unittest discover -s client/tests     # reference client, 10 tests
+python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
 bash reconciler/run_selftest.sh                  # incl. bypass detection
 bash examples/run_demo.sh                        # the full loop
+python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
+bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
+python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
 ```
 
 期待される結果：ベクトルのチェックは `14/14 vectors ok`（肯定 8 件、
 否定 6 件）で終わり、単体テストは `OK`（79 件）と報告し、
 セルフテストは `SELFTEST PASS` で終わり、デモは `DEMO PASS` で
-終わります。これらは CI が実行するちょうど 4 つのコマンドです。
+終わります。
 
-まだ CI に組み込まれていないスイートが他にもあります：
+まだ CI に組み込まれていないスイートが 2 つあります：
 
 ```bash
-python3 -m unittest discover -s client/tests     # reference client, 10 tests
-python3 -m unittest discover -s bridge/tests     # evidence bridge, 30 tests
-python3 -m unittest discover -s examples/tests   # shell wrapper, 7 tests
-bash conformance/run_selftest.sh                 # kit passes reference, fails broken fixture
-python3 scripts/check_parity.py                  # EN/JA parity, test counts, Python 3.9 grammar
+python3 -m unittest discover -s executor/tests          # reference executor, 13 tests
+python3 -m unittest discover -s adapters/webhook/tests  # webhook adapter, 6 tests
 ```
 
 ## ライセンス

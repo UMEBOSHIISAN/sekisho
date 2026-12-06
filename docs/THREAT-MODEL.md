@@ -115,6 +115,14 @@ rulesets) or a privilege-separated executor (Level 2). Any sekisho
 material that calls Level 1 "enforcement" or "prevention" is a bug in
 the documentation.
 
+The reference executor in `executor/` is the Level 2 shape as code —
+it holds the credential and performs consume + effect as one step —
+and its README carries its own threat model, including what it does
+not defend. The code alone does not create the level: run as the
+agent's own user it is Level 1 with extra steps, because the
+separation, the revocation of the agent's credential copies, and the
+removal of ambient privilege are deployment acts, not code.
+
 ## 7. The authority is a single point of failure
 
 In v1 the authority typically lives on the keeper's own host, with
