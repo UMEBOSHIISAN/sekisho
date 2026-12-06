@@ -5,6 +5,14 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+Second tagged release: the Level 2 reference executor, the
+generic webhook adapter, adapter patterns for other stacks,
+and packaging metadata, on top of the 0.1.0 tree — with every
+test suite in the repository now wired into CI. Source-only
+release, as before.
+
 ### Added
 
 - Level 2 reference executor (`executor/`): holds the service
@@ -45,9 +53,9 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- The README's Tests section now matches what CI actually runs
-  (nine steps); the executor and webhook-adapter suites are
-  listed as not yet wired into CI.
+- CI now also runs the executor and webhook-adapter suites
+  (eleven test steps in all), and the README's Tests section
+  lists exactly what CI runs.
 
 ## [0.1.0] - 2026-12-06
 
